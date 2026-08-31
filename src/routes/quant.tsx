@@ -25,8 +25,9 @@ import { evaluateQuote, FEE_RATE, peakFeePerShare } from "@/lib/quant/engine";
 import { kLabel, type BacktestReport } from "@/lib/quant/backtest";
 import { KERNEL_CODE } from "@/lib/quant/kernels";
 import { CATEGORY_LABEL, FAMILY_LABEL } from "@/lib/labels";
-import { getBacktestBoard, runFavoriteLongshotBt } from "@/lib/server/backtest";
+import { getBacktestBoard, runComplementBt, runFavoriteLongshotBt } from "@/lib/server/backtest";
 import { listQuantBoard } from "@/lib/server/quant";
+import type { ComplementReport } from "@/lib/quant/complement";
 
 export const Route = createFileRoute("/quant")({
   loader: async () => {
@@ -62,11 +63,12 @@ function QuantPage() {
         </p>
         <h1 className="mt-1 text-3xl font-semibold tracking-tight">量化评测</h1>
         <p className="mt-2 max-w-2xl text-sm leading-relaxed text-muted">
-          十维记分卡、官方费用曲线、Kelly / Brier / 锋利度。回测只扫一个仓位比重，样本内最优不当结论。
+          十维记分卡、官方费用曲线、Kelly / Brier / 锋利度。回测只扫一个仓位比重，样本内最优不当结论。套利看 YES+NO 两边真实 1 分钟中间价，不看 1−p。
         </p>
       </header>
 
       <BacktestPanel initial={bt} />
+      <ComplementPanel initial={bt} />
 
       <Card>
         <h2 className="text-sm font-medium">三层数字，不要混</h2>
@@ -196,7 +198,12 @@ function QuantPage() {
 function BacktestPanel({
   initial,
 }: {
-  initial: { run: { series_n: number; trade_n: number; notes: string } | null; report: BacktestReport | null; error?: string };
+  initial: {
+    run: { series_n: number; trade_n: number; notes: string } | null;
+    report: BacktestReport | null;
+    complement?: ComplementReport | null;
+    error?: string;
+  };
 }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
@@ -241,6 +248,244 @@ function BacktestPanel({
         </Card>
       ) : (
         <ReportView report={report} notes={initial.run?.notes ?? ""} />
+      )}
+    </section>
+  );
+}
+
+function ComplementPanel({
+  initial,
+}: {
+  initial: {
+    complement?: ComplementReport | null;
+    error?: string;
+  };
+}) {
+  const router = useRouter();
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const report = initial.complement ?? null;
+
+  async function run() {
+    setBusy(true);
+    setErr("");
+    try {
+      const board = await runComplementBt();
+      if (board?.error) setErr(board.error);
+      await router.invalidate();
+    } catch {
+      setErr("互补回测失败，请再试一次。");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const cats = report?.categories ?? [];
+  const catChart = cats.map((c) => ({
+    板块: CATEGORY_LABEL[c.category] ?? c.category,
+    同分钟: Number((c.sameMean * 100).toFixed(2)),
+    "60秒": Number((c.delayMean * 100).toFixed(2)),
+  }));
+  const monthChart = (report?.months ?? []).map((m) => ({
+    month: m.month.slice(2),
+    同分钟: Number((m.sameMean * 100).toFixed(2)),
+    "60秒": Number((m.delayMean * 100).toFixed(2)),
+    笔数: m.n,
+  }));
+
+  return (
+    <section id="complement" className="min-w-0 space-y-4">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <h2 className="text-lg font-semibold tracking-tight">YES+NO 互补 · 1 分钟两边</h2>
+          <p className="mt-1 max-w-2xl text-sm leading-relaxed text-muted">
+            同一市场的 YES、NO 各拉一根 1 分钟中间价，禁止用 1−p 当另一边。
+            同分钟是理论上界；60 秒后再看还在不在。加密只记理论。规模 1 份，不是 Kelly。
+          </p>
+        </div>
+        <Button onClick={() => void run()} disabled={busy}>
+          {busy ? "采集并回测中…" : "采 NO 腿并回测互补"}
+        </Button>
+      </div>
+      {err ? <p className="text-sm text-danger">{err}</p> : null}
+
+      {!report || report.pairN === 0 ? (
+        <Card>
+          <p className="text-sm leading-relaxed text-muted">
+            还没有 NO 腿。会按 CLOB 市场接口取真实 NO token，再拉 14 天 1 分钟中间价。
+            {report ? ` 库存 ${report.seriesN} 条 YES。` : ""}
+          </p>
+        </Card>
+      ) : (
+        <div className="min-w-0 space-y-4">
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+            <Kpi
+              label="两边齐"
+              value={`${report.pairN}/${report.seriesN}`}
+              hint="YES 与 NO 都是 1 分钟"
+            />
+            <Kpi
+              label="同分钟等权"
+              value={cents(report.liveN ? report.liveSameMean : report.sameMean)}
+              hint={`信号 ${report.signalN} · 非加密 ${report.liveN}`}
+            />
+            <Kpi
+              label="60 秒后"
+              value={cents(report.liveN ? report.liveDelayMean : report.delayMean)}
+              hint={`非加密存活 ${(report.liveSurviveRate * 100).toFixed(0)}%`}
+            />
+            <Kpi
+              label="可下单"
+              value={report.tradable ? "观察" : "否"}
+              hint={report.tradable ? "深度未知，仍不是实盘" : "延迟后不存活或样本不够"}
+            />
+          </div>
+
+          <Card className={report.tradable ? "border-accent/40" : "border-warn/40"}>
+            <p className="text-sm leading-relaxed text-fg">{report.reason}</p>
+            <p className="mt-2 text-xs text-subtle">
+              阈值 {(report.protocol.minNet * 100).toFixed(1)}¢ · 延迟 {report.protocol.delaySec}s ·
+              扫过 {report.protocol.swept}
+            </p>
+          </Card>
+
+          <div className="grid gap-4 lg:grid-cols-2">
+            <Card>
+              <h3 className="text-sm font-medium">按板块 · 同分钟 vs 60 秒</h3>
+              <p className="mt-1 text-xs text-subtle">加密柱只作理论。正负不能混成一个仓位。</p>
+              <div className="mt-3 h-56">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={catChart} barSize={14}>
+                    <CartesianGrid stroke="#243040" vertical={false} />
+                    <XAxis dataKey="板块" tick={{ fill: "#8b97a6", fontSize: 11 }} axisLine={false} tickLine={false} />
+                    <YAxis
+                      tick={{ fill: "#8b97a6", fontSize: 12 }}
+                      axisLine={false}
+                      tickLine={false}
+                      unit="¢"
+                      domain={[
+                        (min: number) => Math.min(0, Math.floor(min - 5)),
+                        (max: number) => Math.max(0, Math.ceil(max + 5)),
+                      ]}
+                    />
+                    <Tooltip
+                      contentStyle={{ background: "#171d27", border: "1px solid #243040", fontSize: 12 }}
+                    />
+                    <Bar dataKey="同分钟" fill="#5d6a78" radius={4} />
+                    <Bar dataKey="60秒" fill="#5eead4" radius={4} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </Card>
+            <Card>
+              <h3 className="text-sm font-medium">板块明细</h3>
+              <p className="mt-1 text-xs text-subtle">存活 = 60 秒后净边仍 ≥ 0 的比例。</p>
+              <div className="mt-3 overflow-x-auto">
+                <table className="w-full min-w-[420px] text-left text-xs">
+                  <thead className="text-subtle">
+                    <tr>
+                      <th className="pb-2 font-medium">板块</th>
+                      <th className="pb-2 font-medium">笔数</th>
+                      <th className="pb-2 font-medium">同分钟</th>
+                      <th className="pb-2 font-medium">60 秒</th>
+                      <th className="pb-2 font-medium">存活</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {cats.map((c) => (
+                      <tr key={c.category} className="border-t border-border">
+                        <td className="py-2">
+                          {CATEGORY_LABEL[c.category] ?? c.category}
+                          {c.theoreticalOnly ? <span className="ml-2 text-subtle">仅理论</span> : null}
+                        </td>
+                        <td className="py-2 font-mono tabular-nums">{c.n}</td>
+                        <td className={`py-2 font-mono tabular-nums ${c.sameMean < 0 ? "text-danger" : "text-ok"}`}>
+                          {cents(c.sameMean)}
+                        </td>
+                        <td className={`py-2 font-mono tabular-nums ${c.delayMean < 0 ? "text-danger" : "text-ok"}`}>
+                          {cents(c.delayMean)}
+                        </td>
+                        <td className="py-2 font-mono tabular-nums text-subtle">
+                          {(c.surviveRate * 100).toFixed(0)}%
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </Card>
+          </div>
+
+          <Card>
+            <h3 className="text-sm font-medium">每月同分钟 vs 60 秒</h3>
+            <p className="mt-1 text-xs text-subtle">入场月份连续。空月 n=0 仍留在轴上。</p>
+            <div className="mt-3 h-56">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={monthChart} barSize={8}>
+                  <CartesianGrid stroke="#243040" vertical={false} />
+                  <XAxis dataKey="month" tick={{ fill: "#8b97a6", fontSize: 11 }} axisLine={false} tickLine={false} />
+                  <YAxis
+                    tick={{ fill: "#8b97a6", fontSize: 12 }}
+                    axisLine={false}
+                    tickLine={false}
+                    unit="¢"
+                    domain={[
+                      (min: number) => Math.min(0, Math.floor(min - 5)),
+                      (max: number) => Math.max(0, Math.ceil(max + 5)),
+                    ]}
+                  />
+                  <Tooltip
+                    contentStyle={{ background: "#171d27", border: "1px solid #243040", fontSize: 12 }}
+                  />
+                  <Bar dataKey="同分钟" fill="#5d6a78" radius={4} />
+                  <Bar dataKey="60秒" fill="#5eead4" radius={4} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </Card>
+
+          <div className="overflow-x-auto rounded-xl border border-border">
+            <table className="w-full min-w-[640px] text-left text-xs">
+              <thead className="bg-elevated text-subtle">
+                <tr>
+                  <th className="px-3 py-3 font-medium">月份</th>
+                  <th className="px-3 py-3 font-medium">笔数</th>
+                  <th className="px-3 py-3 font-medium">非加密</th>
+                  <th className="px-3 py-3 font-medium">同分钟</th>
+                  <th className="px-3 py-3 font-medium">60 秒</th>
+                  <th className="px-3 py-3 font-medium">存活</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(report.months ?? []).map((m) => (
+                  <tr key={m.month} className="border-t border-border">
+                    <td className="px-3 py-2 font-mono tabular-nums">{m.month}</td>
+                    <td className="px-3 py-2 font-mono tabular-nums">{m.n}</td>
+                    <td className="px-3 py-2 font-mono tabular-nums">{m.n === 0 ? "—" : m.liveN}</td>
+                    <td className={`px-3 py-2 font-mono tabular-nums ${m.n === 0 ? "text-subtle" : m.sameMean < 0 ? "text-danger" : "text-ok"}`}>
+                      {m.n === 0 ? "—" : cents(m.sameMean)}
+                    </td>
+                    <td className={`px-3 py-2 font-mono tabular-nums ${m.n === 0 ? "text-subtle" : m.delayMean < 0 ? "text-danger" : "text-ok"}`}>
+                      {m.n === 0 ? "—" : cents(m.delayMean)}
+                    </td>
+                    <td className="px-3 py-2 font-mono tabular-nums text-subtle">
+                      {m.n === 0 ? "—" : `${m.surviveN}/${m.n}`}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          <Card>
+            <h3 className="text-sm font-medium">协议锁死，没有扫这些</h3>
+            <ul className="mt-3 list-disc space-y-1 pl-4 text-sm text-muted">
+              {report.protocol.locked.map((x) => (
+                <li key={x}>{x}</li>
+              ))}
+            </ul>
+          </Card>
+        </div>
       )}
     </section>
   );

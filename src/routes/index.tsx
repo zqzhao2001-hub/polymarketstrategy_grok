@@ -51,7 +51,7 @@ function Home() {
             套利台：活盘扫描 + 回测带采集 →
           </Link>
           <Link to="/quant" className="text-sm text-accent hover:opacity-80">
-            评测：1 分钟中间价 · 按板块拆 k →
+            评测：1 分钟中间价 · YES+NO 互补 →
           </Link>
         </p>
       </header>

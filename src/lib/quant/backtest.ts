@@ -42,6 +42,8 @@ export type BtSeries = {
   points: PricePoint[];
   prints?: PricePoint[];
   barSec?: number;
+  noTokenId?: string;
+  noPoints?: PricePoint[];
 };
 
 export type BtTrade = {

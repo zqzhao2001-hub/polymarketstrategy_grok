@@ -16,6 +16,7 @@ import {
   type BtSeries,
   type PricePoint,
 } from "@/lib/quant/backtest";
+import { runComplement, type ComplementReport } from "@/lib/quant/complement";
 
 const UA = { "User-Agent": "OrbitDesk/1.0 (research)", Accept: "application/json" };
 
@@ -33,11 +34,13 @@ export type BacktestRun = {
 export type BacktestBoard = {
   run: BacktestRun | null;
   report: BacktestReport | null;
+  complement: ComplementReport | null;
   error?: string;
 };
 
 const g = globalThis as typeof globalThis & {
   __orbitBtLock__?: Promise<BacktestBoard>;
+  __orbitCompLock__?: Promise<BacktestBoard>;
 };
 
 function jsonArr(raw: unknown): string[] {
@@ -319,7 +322,7 @@ async function loadPrints(
 }
 
 async function harvestPrints(): Promise<number> {
-  await ensurePrintsColumns();
+  await ensureTapeColumns();
   const sql = await getSql();
   const rows = await sql<{
     token_id: string;
@@ -363,17 +366,85 @@ async function harvestPrints(): Promise<number> {
   return filled;
 }
 
-async function ensurePrintsColumns(): Promise<void> {
+async function ensureTapeColumns(): Promise<void> {
   const sql = await getSql();
   await sql.query(
     "alter table bt_series add column if not exists prints_json text not null default '[]'",
   );
   await sql.query("alter table bt_series add column if not exists n_prints integer");
   await sql.query("alter table bt_series add column if not exists bar_sec integer");
+  await sql.query("alter table bt_series add column if not exists no_token_id text");
+  await sql.query(
+    "alter table bt_series add column if not exists no_points_json text not null default '[]'",
+  );
+  await sql.query("alter table bt_series add column if not exists n_no_points integer");
+}
+
+async function lookupNoToken(conditionId: string, yesToken: string): Promise<string | null> {
+  if (!conditionId.startsWith("0x") || !yesToken) return null;
+  try {
+    const j = (await fetchJson(
+      `https://clob.polymarket.com/markets/${conditionId}`,
+      12_000,
+    )) as { tokens?: Array<{ token_id?: string; outcome?: string }> };
+    const tokens = j.tokens ?? [];
+    const named = tokens.find((t) => String(t.outcome ?? "").toLowerCase() === "no");
+    if (named?.token_id && String(named.token_id) !== yesToken) return String(named.token_id);
+    const other = tokens.find((t) => t.token_id && String(t.token_id) !== yesToken);
+    return other?.token_id ? String(other.token_id) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function harvestNoLegs(): Promise<number> {
+  await ensureTapeColumns();
+  const sql = await getSql();
+  const rows = await sql<{
+    token_id: string;
+    condition_id: string;
+    created_ts: number;
+    closed_ts: number;
+  }>`
+    select token_id, condition_id, created_ts, closed_ts
+    from bt_series
+    where n_no_points is null
+    order by volume desc
+    limit 90
+  `;
+  let filled = 0;
+  const chunk = 8;
+  for (let i = 0; i < rows.length; i += chunk) {
+    const slice = rows.slice(i, i + chunk);
+    const parts = await Promise.allSettled(
+      slice.map(async (row) => {
+        const noToken = await lookupNoToken(row.condition_id, row.token_id);
+        if (!noToken) return { row, noToken: null as string | null, hist: { points: [] as PricePoint[], minute: false } };
+        const hist = await loadHistory(noToken, Number(row.created_ts), Number(row.closed_ts));
+        return { row, noToken, hist };
+      }),
+    );
+    for (const p of parts) {
+      if (p.status !== "fulfilled") continue;
+      const { row, noToken, hist } = p.value;
+      const keep = Boolean(noToken) && hist.minute && hist.points.length >= 2;
+      const payload = JSON.stringify(keep ? hist.points : []);
+      const n = keep ? hist.points.length : 0;
+      await sql`
+        update bt_series
+        set no_token_id = ${noToken},
+            no_points_json = ${payload},
+            n_no_points = ${n}
+        where token_id = ${row.token_id}
+      `;
+      if (keep) filled += 1;
+    }
+  }
+  return filled;
 }
 
 async function upgradeToMinute(): Promise<number> {
-  await ensurePrintsColumns();
+  await ensureTapeColumns();
   const sql = await getSql();
   const rows = await sql<{
     token_id: string;
@@ -415,7 +486,7 @@ async function upgradeToMinute(): Promise<number> {
 }
 
 async function loadSeries(): Promise<BtSeries[]> {
-  await ensurePrintsColumns();
+  await ensureTapeColumns();
   const sql = await getSql();
   const rows = await sql<{
     token_id: string;
@@ -434,21 +505,51 @@ async function loadSeries(): Promise<BtSeries[]> {
   `;
   const printsMap = new Map<string, PricePoint[]>();
   const barMap = new Map<string, number>();
+  const noMap = new Map<string, PricePoint[]>();
+  const noTokenMap = new Map<string, string>();
   try {
-    const extra = await sql<{ token_id: string; prints_json: string | null; bar_sec: number | null }>`
-      select token_id, prints_json, bar_sec from bt_series
+    const extra = await sql<{
+      token_id: string;
+      prints_json: string | null;
+      bar_sec: number | null;
+      no_token_id: string | null;
+      no_points_json: string | null;
+    }>`
+      select token_id, prints_json, bar_sec, no_token_id, no_points_json from bt_series
     `;
     for (const r of extra) {
       if (r.bar_sec != null) barMap.set(r.token_id, Number(r.bar_sec));
+      if (r.no_token_id) noTokenMap.set(r.token_id, r.no_token_id);
       try {
         const parsed = JSON.parse(r.prints_json ?? "[]") as PricePoint[];
         if (Array.isArray(parsed)) printsMap.set(r.token_id, parsed);
       } catch {
         /* ignore */
       }
+      try {
+        const parsed = JSON.parse(r.no_points_json ?? "[]") as PricePoint[];
+        if (Array.isArray(parsed)) noMap.set(r.token_id, parsed);
+      } catch {
+        /* ignore */
+      }
     }
   } catch {
-    /* extra columns not applied yet */
+    try {
+      const extra = await sql<{ token_id: string; prints_json: string | null; bar_sec: number | null }>`
+        select token_id, prints_json, bar_sec from bt_series
+      `;
+      for (const r of extra) {
+        if (r.bar_sec != null) barMap.set(r.token_id, Number(r.bar_sec));
+        try {
+          const parsed = JSON.parse(r.prints_json ?? "[]") as PricePoint[];
+          if (Array.isArray(parsed)) printsMap.set(r.token_id, parsed);
+        } catch {
+          /* ignore */
+        }
+      }
+    } catch {
+      /* extra columns not applied yet */
+    }
   }
   return rows.map((r) => {
     let points: PricePoint[] = [];
@@ -470,6 +571,8 @@ async function loadSeries(): Promise<BtSeries[]> {
       points,
       prints: printsMap.get(r.token_id) ?? [],
       barSec: barMap.get(r.token_id),
+      noTokenId: noTokenMap.get(r.token_id),
+      noPoints: noMap.get(r.token_id) ?? [],
     };
   });
 }
@@ -513,6 +616,34 @@ async function persistRun(report: BacktestReport, notes: string): Promise<number
   return rows[0].id;
 }
 
+async function persistComplement(report: ComplementReport, notes: string): Promise<void> {
+  const sql = await getSql();
+  const summary = `${notes} ${report.reason}`.slice(0, 240);
+  await sql`
+    update strategies
+    set status = 'evaluated',
+        next_action = ${summary}
+    where slug = 'yes-no-arb'
+  `;
+  await sql`
+    insert into evaluations (strategy_id, verdict, score, body)
+    select id,
+           ${report.tradable ? "pass_with_conditions" : "fail_conditions"},
+           ${report.tradable ? 58 : 36},
+           ${report.reason}
+    from strategies where slug = 'yes-no-arb'
+      and not exists (
+        select 1 from evaluations e
+        where e.strategy_id = strategies.id and e.body = ${report.reason}
+      )
+  `;
+  await sql`
+    insert into pipeline_events (strategy_id, event_type, detail)
+    select id, 'queued_backtest', ${notes.slice(0, 240)}
+    from strategies where slug = 'yes-no-arb'
+  `;
+}
+
 async function readBoard(): Promise<BacktestBoard> {
   const sql = await getSql();
   const runs = await sql<BacktestRun>`
@@ -524,11 +655,12 @@ async function readBoard(): Promise<BacktestBoard> {
   `;
   const run = runs[0] ?? null;
   const series = await loadSeries().catch(() => [] as BtSeries[]);
+  const complement = series.length ? runComplement(series) : null;
   if (series.length) {
     const report = runFavoriteLongshot(series);
-    return { run, report };
+    return { run, report, complement };
   }
-  if (!run) return { run: null, report: null };
+  if (!run) return { run: null, report: null, complement };
   const raw = await sql<{ report_json: string }>`select report_json from bt_runs where id = ${run.id}`;
   let report: BacktestReport | null = null;
   try {
@@ -536,7 +668,7 @@ async function readBoard(): Promise<BacktestBoard> {
   } catch {
     report = null;
   }
-  return { run, report };
+  return { run, report, complement };
 }
 
 async function runNow(): Promise<BacktestBoard> {
@@ -558,6 +690,20 @@ async function runNow(): Promise<BacktestBoard> {
   return readBoard();
 }
 
+async function runComplementNow(): Promise<BacktestBoard> {
+  let filled = 0;
+  for (let pass = 0; pass < 3; pass++) {
+    const n = await harvestNoLegs();
+    filled += n;
+    if (n < 20) break;
+  }
+  const series = await loadSeries();
+  const complement = runComplement(series);
+  const notes = `采 NO 腿 ${filled} 条。两边齐 ${complement.pairN}/${series.length}。信号 ${complement.signalN}（非加密 ${complement.liveN}，加密 ${complement.cryptoN}）。`;
+  await persistComplement(complement, notes);
+  return readBoard();
+}
+
 export const getBacktestBoard = createServerFn({ method: "GET" }).handler(async () => {
   try {
     return await readBoard();
@@ -565,6 +711,7 @@ export const getBacktestBoard = createServerFn({ method: "GET" }).handler(async 
     return {
       run: null,
       report: null,
+      complement: null,
       error: err instanceof Error ? err.message : "回测表尚未就绪",
     };
   }
@@ -576,7 +723,7 @@ export const runFavoriteLongshotBt = createServerFn({ method: "POST" }).handler(
     try {
       return await runNow();
     } catch (err) {
-      const fallback = await readBoard().catch(() => ({ run: null, report: null }));
+      const fallback = await readBoard().catch(() => ({ run: null, report: null, complement: null }));
       return {
         ...fallback,
         error: err instanceof Error ? err.message : "回测失败",
@@ -586,5 +733,24 @@ export const runFavoriteLongshotBt = createServerFn({ method: "POST" }).handler(
     }
   })();
   g.__orbitBtLock__ = work;
+  return work;
+});
+
+export const runComplementBt = createServerFn({ method: "POST" }).handler(async () => {
+  if (g.__orbitCompLock__) return g.__orbitCompLock__;
+  const work = (async () => {
+    try {
+      return await runComplementNow();
+    } catch (err) {
+      const fallback = await readBoard().catch(() => ({ run: null, report: null, complement: null }));
+      return {
+        ...fallback,
+        error: err instanceof Error ? err.message : "互补回测失败",
+      };
+    } finally {
+      g.__orbitCompLock__ = undefined;
+    }
+  })();
+  g.__orbitCompLock__ = work;
   return work;
 });
