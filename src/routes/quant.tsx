@@ -820,8 +820,8 @@ function LabQueue({
       : ladder.reason.slice(0, 52);
   }
   if (pmxt) {
-    live["maker-complement"] = pmxt.sampleHour
-      ? `样本 ${pmxt.sampleHour} · 对上 ${pmxt.matchedN} token`
+    live["maker-complement"] = pmxt.pairN
+      ? `Maker 60s ${cents(pmxt.makerDelayMean)} · ${pmxt.pairN} 对`
       : pmxt.reason.slice(0, 56);
   }
   const tone = (s: string) =>
@@ -900,7 +900,7 @@ function LadderPanel({
             <Kpi label="事件 / 有预报" value={`${report.eventN}`} hint={`昨日最高 ${report.persistN}`} />
             <Kpi label="同分钟等权" value={cents(report.sameMean)} hint={`${report.tradeN} 套`} />
             <Kpi label="60 秒后" value={cents(report.delayMean)} hint={`存活 ${(report.surviveRate * 100).toFixed(0)}%`} />
-            <Kpi label="可下单" value={report.tradable ? "观察" : "否"} hint="规模 1 套，不是 Kelly" />
+            <Kpi label="回测" value={`${report.tradeN} 套`} hint="2 个月样本，不下单" />
           </div>
           <Card className="border-warn/40">
             <p className="text-sm leading-relaxed text-fg">{report.reason}</p>
@@ -1106,14 +1106,14 @@ function PmxtPanel({
     <section id="pmxt" className="min-w-0 space-y-4">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <h2 className="text-lg font-semibold tracking-tight">Kolberg · PMXT L2</h2>
+          <h2 className="text-lg font-semibold tracking-tight">Kolberg · PMXT L2 回测</h2>
           <p className="mt-1 max-w-2xl text-sm leading-relaxed text-muted">
-            这是 Nautilus 回测框架用的公开小时订单簿，不是又一套策略。买卖一在这里。
-            单小时 6–530MB，只采能放下的样本。延迟按他们的文档锁 75ms。
+            用已下载的那一小时买卖一，对库存里对得上的 YES+NO。Maker 挂双边买一；Taker 吃双边卖一。
+            假设两边都成交，60 秒后再看。不下单。
           </p>
         </div>
         <Button onClick={() => void run()} disabled={busy}>
-          {busy ? "探测档案中…" : "接入 PMXT 档案"}
+          {busy ? "回测这一小时…" : "用这一小时回测"}
         </Button>
       </div>
       {err ? <p className="text-sm text-danger">{err}</p> : null}
@@ -1126,10 +1126,10 @@ function PmxtPanel({
       ) : (
         <div className="min-w-0 space-y-4">
           <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-            <Kpi label="通的小时" value={`${report.probed.filter((p) => p.ok).length}/${report.probed.length}`} hint={report.sampleHour ?? "无样本"} />
-            <Kpi label="样本行" value={String(report.rowN)} hint={`${(report.sampleBytes / 1_048_576).toFixed(1)}MB`} />
-            <Kpi label="档案 token" value={String(report.tokenN)} hint={`对上库存 ${report.matchedN}`} />
-            <Kpi label="可下单" value="否" hint="样本小时，不是全书回放" />
+            <Kpi label="配对" value={String(report.pairN ?? 0)} hint={`${report.sampleHour ?? ""}`} />
+            <Kpi label="Maker 同秒" value={cents(report.makerSameMean ?? 0)} hint="买一+买一 vs $1" />
+            <Kpi label="Maker 60s" value={cents(report.makerDelayMean ?? 0)} hint={`存活 ${((report.makerSurvive ?? 0) * 100).toFixed(0)}%`} />
+            <Kpi label="Taker 60s" value={cents(report.takerDelayMean ?? 0)} hint={`同秒 ${cents(report.takerSameMean ?? 0)}`} />
           </div>
           <Card className="border-warn/40">
             <p className="text-sm leading-relaxed text-fg">{report.reason}</p>

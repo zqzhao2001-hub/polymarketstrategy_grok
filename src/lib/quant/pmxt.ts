@@ -1,3 +1,5 @@
+import { complementNet } from "./engine.ts";
+
 /**
  * PMXT / Kolberg Nautilus bridge.
  *
@@ -7,11 +9,12 @@
  *
  * Locked (from their execution-modeling docs, not swept):
  *   taker fee = official curve
- *   maker fee = 0, rebate = feeRate·p·(1-p)·share
+ *   maker fee = 0
  *   static latency 75ms
  *   L2 book, not mid
+ *   delay tape = 60s, same as the mid complement family
  *
- * Swept: nothing. A 6–530 MB hour is a sample, not a full-book backtest.
+ * Swept: nothing. One hour is a research backtest, not a live book.
  */
 export const PMXT_V1 = "https://r2.pmxt.dev";
 export const PMXT_V2 = "https://r2v2.pmxt.dev";
@@ -38,6 +41,31 @@ export type PmxtSnap = {
   ask: number | null;
 };
 
+export type PmxtPair = {
+  marketId: string;
+  t: number;
+  yesToken: string;
+  noToken: string;
+  yesBid: number;
+  yesAsk: number;
+  noBid: number;
+  noAsk: number;
+  delayT: number | null;
+  delayYesBid: number | null;
+  delayYesAsk: number | null;
+  delayNoBid: number | null;
+  delayNoAsk: number | null;
+};
+
+export type PmxtMakerRow = {
+  marketId: string;
+  t: number;
+  makerSame: number;
+  makerDelay: number | null;
+  takerSame: number;
+  takerDelay: number | null;
+};
+
 export type PmxtReport = {
   protocol: {
     strategy: "pmxt-l2";
@@ -52,6 +80,12 @@ export type PmxtReport = {
   rowN: number;
   tokenN: number;
   matchedN: number;
+  pairN: number;
+  makerSameMean: number;
+  makerDelayMean: number;
+  takerSameMean: number;
+  takerDelayMean: number;
+  makerSurvive: number;
   snaps: PmxtSnap[];
   tradable: boolean;
   reason: string;
@@ -95,6 +129,54 @@ export function parseBookPayload(raw: string): PmxtSnap | null {
   }
 }
 
+/** Rest both bids, maker fee 0. Pays $1 if both fill. Not a fill model. */
+export function makerMintNet(yesBid: number, noBid: number): number {
+  return 1 - yesBid - noBid;
+}
+
+export function scorePmxtPairs(pairs: PmxtPair[], feeOf: (token: string) => number): PmxtMakerRow[] {
+  const out: PmxtMakerRow[] = [];
+  for (const p of pairs) {
+    const fee = feeOf(p.yesToken);
+    const makerSame = makerMintNet(p.yesBid, p.noBid);
+    const takerSame = complementNet(p.yesAsk, p.noAsk, fee);
+    const makerDelay =
+      p.delayYesBid != null && p.delayNoBid != null ? makerMintNet(p.delayYesBid, p.delayNoBid) : null;
+    const takerDelay =
+      p.delayYesAsk != null && p.delayNoAsk != null ? complementNet(p.delayYesAsk, p.delayNoAsk, fee) : null;
+    out.push({
+      marketId: p.marketId,
+      t: p.t,
+      makerSame,
+      makerDelay,
+      takerSame,
+      takerDelay,
+    });
+  }
+  return out;
+}
+
+function meanOf(xs: number[]): number {
+  return xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0;
+}
+
+export function summarizeMaker(rows: PmxtMakerRow[]): {
+  makerSameMean: number;
+  makerDelayMean: number;
+  takerSameMean: number;
+  takerDelayMean: number;
+  makerSurvive: number;
+} {
+  const md = rows.map((r) => r.makerDelay).filter((x): x is number => x != null);
+  return {
+    makerSameMean: meanOf(rows.map((r) => r.makerSame)),
+    makerDelayMean: meanOf(md),
+    takerSameMean: meanOf(rows.map((r) => r.takerSame)),
+    takerDelayMean: meanOf(rows.map((r) => r.takerDelay).filter((x): x is number => x != null)),
+    makerSurvive: md.length ? md.filter((x) => x > 0).length / md.length : 0,
+  };
+}
+
 export function emptyPmxtReport(reason: string): PmxtReport {
   return {
     protocol: {
@@ -106,7 +188,8 @@ export function emptyPmxtReport(reason: string): PmxtReport {
         "L2 买卖一，不用中间价",
         "taker 官方费用曲线，maker 费 0",
         "静态延迟 75ms",
-        "单小时样本不是全书回放",
+        "60 秒后看边是否还在",
+        "一小时样本，不成交假设",
       ],
     },
     probed: [],
@@ -115,6 +198,12 @@ export function emptyPmxtReport(reason: string): PmxtReport {
     rowN: 0,
     tokenN: 0,
     matchedN: 0,
+    pairN: 0,
+    makerSameMean: 0,
+    makerDelayMean: 0,
+    takerSameMean: 0,
+    takerDelayMean: 0,
+    makerSurvive: 0,
     snaps: [],
     tradable: false,
     reason,

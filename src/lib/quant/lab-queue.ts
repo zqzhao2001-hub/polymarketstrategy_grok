@@ -65,7 +65,7 @@ export const LAB_QUEUE: LabRow[] = [
     family: "套利",
     status: "next",
     tape: "PMXT 小时 L2，6–530MB",
-    note: "Kolberg 档案有买卖一。小时太大，只采样本，不是全书回放。",
+    note: "一小时 L2 回测。不成交假设。买卖一，不是中间价。",
   },
   {
     id: "negrisk-convert",

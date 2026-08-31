@@ -1,12 +1,16 @@
 import { execFile } from "node:child_process";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, stat, writeFile } from "node:fs/promises";
 import { promisify } from "node:util";
+import { feeRateOf } from "@/lib/quant/engine";
 import {
   emptyPmxtReport,
   hourUrl,
   PMXT_MAX_HOUR_BYTES,
+  scorePmxtPairs,
+  summarizeMaker,
   type PmxtHost,
   type PmxtHourProbe,
+  type PmxtPair,
   type PmxtReport,
   type PmxtSnap,
 } from "@/lib/quant/pmxt";
@@ -55,7 +59,6 @@ export async function runPmxtIngest(series: BtSeries[]): Promise<PmxtReport> {
   const probed = await Promise.all(GRID.map((g) => headHour(g.host, g.hour)));
   const sample = probed.find((p) => p.ok && p.bytes != null && p.bytes > 0 && p.bytes <= PMXT_MAX_HOUR_BYTES);
   const live = probed.filter((p) => p.ok);
-  const mb = (n: number | null) => (n == null ? "?" : `${(n / 1_048_576).toFixed(0)}MB`);
 
   if (!sample) {
     const report = emptyPmxtReport(
@@ -68,17 +71,35 @@ export async function runPmxtIngest(series: BtSeries[]): Promise<PmxtReport> {
   }
 
   await mkdir("/tmp/pmxt", { recursive: true });
-  const dest = `/tmp/pmxt/${sample.hour.replace(":", "")}.parquet`;
-  const bytes = await downloadHour(sample.url, dest);
+  const dest = `/tmp/pmxt/${sample.hour.replaceAll(":", "")}.parquet`;
+  let bytes = sample.bytes ?? 0;
+  const existing = await stat(dest).catch(() => null);
+  if (!existing || existing.size < 1000) {
+    bytes = await downloadHour(sample.url, dest);
+  } else {
+    bytes = existing.size;
+  }
   const want = [
     ...new Set(series.flatMap((s) => [s.tokenId, s.noTokenId].filter((x): x is string => Boolean(x)))),
   ].slice(0, 400);
-  let decoded = { rowN: 0, tokenN: 0, matchedN: 0, snaps: [] as PmxtSnap[] };
+  const feeByToken = new Map<string, number>();
+  for (const s of series) {
+    const r = feeRateOf(s.category);
+    feeByToken.set(s.tokenId, r);
+    if (s.noTokenId) feeByToken.set(s.noTokenId, r);
+  }
+  let decoded: { rowN: number; tokenN: number; matchedN: number; snaps: PmxtSnap[]; pairs: PmxtPair[] } = {
+    rowN: 0,
+    tokenN: 0,
+    matchedN: 0,
+    snaps: [],
+    pairs: [],
+  };
   try {
     const { stdout } = await execFileAsync(
       "python3",
       ["scripts/pmxt_decode.py", dest, want.join(",")],
-      { timeout: 60_000, maxBuffer: 8 * 1024 * 1024, cwd: process.cwd() },
+      { timeout: 90_000, maxBuffer: 16 * 1024 * 1024, cwd: process.cwd() },
     );
     decoded = JSON.parse(stdout) as typeof decoded;
   } catch (err) {
@@ -91,7 +112,9 @@ export async function runPmxtIngest(series: BtSeries[]): Promise<PmxtReport> {
     return report;
   }
 
-  const reason = `Kolberg/PMXT L2。样本 ${sample.hour} ${mb(bytes)}，${decoded.rowN} 行，${decoded.tokenN} 个 token，对上库存 ${decoded.matchedN}。小时档案 6–530MB，不做全书回放。Maker 仍不可下单。`;
+  const rows = scorePmxtPairs(decoded.pairs ?? [], (token) => feeByToken.get(token) ?? 0.04);
+  const stats = summarizeMaker(rows);
+  const reason = `L2 回测（不成交）。样本 ${sample.hour}，${rows.length} 对。Maker 同秒 ${cents(stats.makerSameMean)}，60 秒后 ${cents(stats.makerDelayMean)}，存活 ${(stats.makerSurvive * 100).toFixed(0)}%。Taker 卖一 ${cents(stats.takerSameMean)} → ${cents(stats.takerDelayMean)}。`;
   return {
     protocol: {
       strategy: "pmxt-l2",
@@ -102,7 +125,8 @@ export async function runPmxtIngest(series: BtSeries[]): Promise<PmxtReport> {
         "L2 买卖一，不用中间价",
         "taker 官方费用曲线，maker 费 0",
         "静态延迟 75ms",
-        "单小时样本不是全书回放",
+        "60 秒后看边是否还在",
+        "一小时样本，不成交假设",
       ],
     },
     probed,
@@ -111,8 +135,19 @@ export async function runPmxtIngest(series: BtSeries[]): Promise<PmxtReport> {
     rowN: decoded.rowN,
     tokenN: decoded.tokenN,
     matchedN: decoded.matchedN,
+    pairN: rows.length,
+    makerSameMean: stats.makerSameMean,
+    makerDelayMean: stats.makerDelayMean,
+    takerSameMean: stats.takerSameMean,
+    takerDelayMean: stats.takerDelayMean,
+    makerSurvive: stats.makerSurvive,
     snaps: decoded.snaps.slice(0, 80),
     tradable: false,
     reason,
   };
+}
+
+function cents(n: number): string {
+  const sign = n > 0 ? "+" : "";
+  return `${sign}${(n * 100).toFixed(1)}¢`;
 }

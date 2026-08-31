@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { hourUrl, parseBookPayload } from "./pmxt.ts";
+import { hourUrl, makerMintNet, parseBookPayload, scorePmxtPairs } from "./pmxt.ts";
 
 describe("pmxt", () => {
   it("builds v1/v2 hour urls", () => {
@@ -27,5 +27,32 @@ describe("pmxt", () => {
     assert.equal(snap?.side, "NO");
     assert.equal(snap?.bid, 0.999);
     assert.equal(snap?.ask, null);
+  });
+
+  it("scores maker mint vs taker mint on one hour pair", () => {
+    const rows = scorePmxtPairs(
+      [
+        {
+          marketId: "m",
+          t: 100,
+          yesToken: "y",
+          noToken: "n",
+          yesBid: 0.4,
+          yesAsk: 0.42,
+          noBid: 0.55,
+          noAsk: 0.57,
+          delayT: 160,
+          delayYesBid: 0.48,
+          delayYesAsk: 0.5,
+          delayNoBid: 0.5,
+          delayNoAsk: 0.52,
+        },
+      ],
+      () => 0.04,
+    );
+    assert.equal(rows.length, 1);
+    assert.ok(Math.abs(rows[0].makerSame - makerMintNet(0.4, 0.55)) < 1e-9);
+    assert.ok(rows[0].makerSame > 0);
+    assert.ok(rows[0].takerSame != null);
   });
 });
