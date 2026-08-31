@@ -1,0 +1,51 @@
+/** Coordinates and ICAO must match Polymarket resolutionSource, not city center. */
+export const WEATHER_CITIES = [
+  {
+    name: "NYC",
+    query: "Highest temperature in NYC",
+    lat: 40.777,
+    lon: -73.872,
+    icao: "KLGA",
+    site: "klga",
+  },
+  {
+    name: "Chicago",
+    query: "Highest temperature in Chicago",
+    lat: 41.974,
+    lon: -87.907,
+    icao: "KORD",
+    site: "kord",
+  },
+  {
+    name: "Miami",
+    query: "Highest temperature in Miami",
+    lat: 25.795,
+    lon: -80.287,
+    icao: "KMIA",
+    site: "kmia",
+  },
+  {
+    name: "Dallas",
+    query: "Highest temperature in Dallas",
+    lat: 32.847,
+    lon: -96.852,
+    icao: "KDAL",
+    site: "kdal",
+  },
+  {
+    name: "London",
+    query: "Highest temperature in London",
+    lat: 51.505,
+    lon: 0.055,
+    icao: "EGLC",
+    site: "eglc",
+  },
+  {
+    name: "Tokyo",
+    query: "Highest temperature in Tokyo",
+    lat: 35.549,
+    lon: 139.78,
+    icao: "RJTT",
+    site: "rjtt",
+  },
+] as const;
