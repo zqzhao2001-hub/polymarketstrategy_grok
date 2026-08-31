@@ -25,7 +25,7 @@ import { evaluateQuote, FEE_RATE, peakFeePerShare } from "@/lib/quant/engine";
 import { kLabel, type BacktestReport } from "@/lib/quant/backtest";
 import { KERNEL_CODE } from "@/lib/quant/kernels";
 import { CATEGORY_LABEL, FAMILY_LABEL } from "@/lib/labels";
-import { getBacktestBoard, runComplementBt, runFavoriteLongshotBt } from "@/lib/server/backtest";
+import { getBacktestBoard, runComplementBt, runFavoriteLongshotBt, runFocusBt } from "@/lib/server/backtest";
 import { listQuantBoard } from "@/lib/server/quant";
 import type { ComplementReport } from "@/lib/quant/complement";
 
@@ -224,6 +224,20 @@ function BacktestPanel({
     }
   }
 
+  async function runFocus() {
+    setBusy(true);
+    setErr("");
+    try {
+      const board = await runFocusBt();
+      if (board?.error) setErr(board.error);
+      await router.invalidate();
+    } catch {
+      setErr("加样本失败，请再试一次。");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <section id="backtest" className="min-w-0 space-y-4">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
@@ -231,12 +245,19 @@ function BacktestPanel({
           <h2 className="text-lg font-semibold tracking-tight">热门长尾反转 · 按月回测</h2>
           <p className="mt-1 max-w-2xl text-sm leading-relaxed text-muted">
             先验锁死 20¢/80¢。主带是 1 分钟中间价，成交打印只作对照。
-            q 与 k 按板块单独估，混合样本不作结论。
+            q 与 k 按板块单独估，混合样本不作结论。金融/体育是目前唯一 k 为正的账本，加样本验证，不改分箱。
           </p>
         </div>
-        <Button onClick={() => void run()} disabled={busy}>
-          {busy ? "采集并回测中…" : report ? "升级到 1 分钟并回测" : "采集已结算盘并按月回测"}
-        </Button>
+        <div className="flex flex-col gap-2 sm:items-end">
+          <Button onClick={() => void run()} disabled={busy}>
+            {busy ? "采集并回测中…" : report ? "升级到 1 分钟并回测" : "采集已结算盘并按月回测"}
+          </Button>
+          {report ? (
+            <Button variant="secondary" onClick={() => void runFocus()} disabled={busy}>
+              {busy ? "采集并回测中…" : "加金融/体育样本"}
+            </Button>
+          ) : null}
+        </div>
       </div>
       {err ? <p className="text-sm text-danger">{err}</p> : null}
 
@@ -348,6 +369,31 @@ function ComplementPanel({
               扫过 {report.protocol.swept}
             </p>
           </Card>
+
+          {report.merge ? (
+            <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+              <Kpi
+                label="合 · 同分钟"
+                value={cents(report.merge.liveN ? report.merge.liveSameMean : report.merge.sameMean)}
+                hint={`卖两边 ${report.merge.signalN} 笔 · 非加密 ${report.merge.liveN}`}
+              />
+              <Kpi
+                label="合 · 60 秒后"
+                value={cents(report.merge.liveN ? report.merge.liveDelayMean : report.merge.delayMean)}
+                hint={`存活 ${(report.merge.liveSurviveRate * 100).toFixed(0)}%`}
+              />
+              <Kpi
+                label="合 · 可下单"
+                value={report.merge.tradable ? "观察" : "否"}
+                hint={report.merge.tradable ? "中间价当买一，偏乐观" : "延迟后不存活或样本不够"}
+              />
+              <Kpi
+                label="合 · 最差月"
+                value={report.merge.worstMonth == null ? "—" : cents(report.merge.worstMonth)}
+                hint={report.merge.worstMonthKey || "无"}
+              />
+            </div>
+          ) : null}
 
           <div className="grid gap-4 lg:grid-cols-2">
             <Card>
@@ -526,7 +572,8 @@ function ReportView({ report, notes }: { report: BacktestReport; notes: string }
       : printTape.walk.robustK === 0
         ? "0 空仓"
         : kLabel(printTape.walk.robustK);
-  const liveCats = cats.filter((c) => c.walk.usable && (c.walk.robustK ?? 0) > 0).length;
+  const liveCats = cats.filter((c) => c.walk.usable && (c.walk.robustK ?? 0) > 0);
+  const liveCatN = liveCats.length;
 
   return (
     <div className="min-w-0 space-y-4">
@@ -553,6 +600,19 @@ function ReportView({ report, notes }: { report: BacktestReport; notes: string }
         />
       </div>
 
+      {liveCats.length ? (
+        <Card className="border-accent/40">
+          <h3 className="text-sm font-medium">候选账本（未改 20¢/80¢）</h3>
+          <p className="mt-2 text-sm leading-relaxed text-muted">
+            混盘 k 仍是 0。下面这些板块自己的稳健 k 为正，只当观察：
+            {liveCats
+              .map((c) => `${CATEGORY_LABEL[c.category] ?? c.category} k=${kLabel(c.walk.robustK as number)} · ${c.n} 笔 · ${c.walk.tradedMonths} 个月`)
+              .join("；")}
+            。加金融/体育样本是为了看 k 会不会在更大 n 上塌掉，不是把混盘改成它们的 k。
+          </p>
+        </Card>
+      ) : null}
+
       <Card className={report.usable && (report.robustK ?? 0) > 0 ? "border-accent/40" : "border-warn/40"}>
         <p className="text-sm leading-relaxed text-fg">{report.reason}</p>
         {walk?.pathBestK != null && report.robustK != null && walk.pathBestK !== report.robustK ? (
@@ -575,7 +635,7 @@ function ReportView({ report, notes }: { report: BacktestReport; notes: string }
           hint={printTape ? `稳健 k ${printK}` : "Data API taker，点按钮补"}
         />
         <Kpi label="板块" value={`${cats.length}`} hint="q 与 k 分开估" />
-        <Kpi label="可下单板块" value={`${liveCats}`} hint="稳健 k>0" />
+        <Kpi label="可下单板块" value={`${liveCatN}`} hint="稳健 k 为正" />
       </div>
 
       <div className="grid gap-4 lg:grid-cols-2">

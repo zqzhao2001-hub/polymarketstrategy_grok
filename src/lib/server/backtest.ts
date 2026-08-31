@@ -41,6 +41,7 @@ export type BacktestBoard = {
 const g = globalThis as typeof globalThis & {
   __orbitBtLock__?: Promise<BacktestBoard>;
   __orbitCompLock__?: Promise<BacktestBoard>;
+  __orbitFocusLock__?: Promise<BacktestBoard>;
 };
 
 function jsonArr(raw: unknown): string[] {
@@ -263,6 +264,104 @@ async function harvestResolved(): Promise<{ added: number; focus: string[] }> {
     }
   }
   return { added: inserted, focus };
+}
+
+const FOCUS_CATS = new Set(["finance", "sports"]);
+
+async function harvestFocusCategories(): Promise<{ added: number; finance: number; sports: number }> {
+  await ensureTapeColumns();
+  const sql = await getSql();
+  const existing = await loadSeries();
+  const have = new Set(existing.map((r) => r.tokenId));
+  const now = monthKey(Math.floor(Date.now() / 1000));
+  const months = monthSpan("2023-09", now);
+  const markets = await fetchMarketPages(gammaClosedMonthUrls(months, true));
+  const jobs: Array<{
+    token: string;
+    noToken?: string;
+    conditionId: string;
+    question: string;
+    category: string;
+    resolved: 0 | 1;
+    volume: number;
+    created: number;
+    closed: number;
+  }> = [];
+
+  for (const m of markets) {
+    const q = String(m.question ?? "");
+    if (/up or down.*(5|15)\s*m|\b5m\b|\b15m\b|5[- ]?min|15[- ]?min/i.test(q)) continue;
+    const category = categoryOf(q);
+    if (!FOCUS_CATS.has(category)) continue;
+    const prices = jsonArr(m.outcomePrices).map(Number).filter((n) => Number.isFinite(n));
+    if (prices.length < 2) continue;
+    const y: 0 | 1 | null = prices[0] >= 0.98 ? 1 : prices[0] <= 0.02 ? 0 : null;
+    if (y == null) continue;
+    const tokens = jsonArr(m.clobTokenIds);
+    if (!tokens[0] || have.has(tokens[0])) continue;
+    const created = parseTs(m.createdAt);
+    const closed = parseTs(m.closedTime) ?? parseTs(m.endDate);
+    if (!created || !closed || closed - created < 3 * 86400) continue;
+    const volume = Number(m.volumeNum ?? m.volume ?? 0) || 0;
+    if (volume < 400) continue;
+    jobs.push({
+      token: tokens[0],
+      noToken: tokens[1],
+      conditionId: String(m.conditionId ?? ""),
+      question: q,
+      category,
+      resolved: y,
+      volume,
+      created,
+      closed,
+    });
+  }
+
+  jobs.sort((a, b) => b.volume - a.volume);
+  const cap = jobs.slice(0, 80);
+  let inserted = 0;
+  let finance = 0;
+  let sports = 0;
+  const chunk = 8;
+  for (let i = 0; i < cap.length; i += chunk) {
+    const slice = cap.slice(i, i + chunk);
+    const parts = await Promise.allSettled(
+      slice.map(async (job) => {
+        const yes = await loadHistory(job.token, job.created, job.closed);
+        let noToken = job.noToken && job.noToken !== job.token ? job.noToken : null;
+        if (!noToken) noToken = await lookupNoToken(job.conditionId, job.token);
+        const no =
+          noToken && noToken !== job.token
+            ? await loadHistory(noToken, job.created, job.closed)
+            : { points: [] as PricePoint[], minute: false };
+        return { job, yes, noToken, no };
+      }),
+    );
+    for (const p of parts) {
+      if (p.status !== "fulfilled") continue;
+      const { job, yes, noToken, no } = p.value;
+      if (!yes.minute || yes.points.length < 2) continue;
+      const keepNo = Boolean(noToken) && no.minute && no.points.length >= 2;
+      const yesJson = JSON.stringify(yes.points);
+      const noJson = JSON.stringify(keepNo ? no.points : []);
+      await sql`
+        insert into bt_series (
+          token_id, condition_id, question, category, resolved, volume,
+          created_ts, closed_ts, n_points, points_json, bar_sec,
+          no_token_id, no_points_json, n_no_points
+        ) values (
+          ${job.token}, ${job.conditionId}, ${job.question}, ${job.category}, ${job.resolved},
+          ${job.volume}, ${job.created}, ${job.closed}, ${yes.points.length}, ${yesJson}, 60,
+          ${keepNo ? noToken : null}, ${noJson}, ${keepNo ? no.points.length : 0}
+        )
+        on conflict (token_id) do nothing
+      `;
+      inserted += 1;
+      if (job.category === "finance") finance += 1;
+      if (job.category === "sports") sports += 1;
+    }
+  }
+  return { added: inserted, finance, sports };
 }
 
 type DataTrade = {
@@ -704,6 +803,17 @@ async function runComplementNow(): Promise<BacktestBoard> {
   return readBoard();
 }
 
+async function runFocusNow(): Promise<BacktestBoard> {
+  const { added, finance, sports } = await harvestFocusCategories();
+  const series = await loadSeries();
+  const report = runFavoriteLongshot(series);
+  const complement = runComplement(series);
+  const notes = `加金融 ${finance} / 体育 ${sports}（新序列 ${added}）。库存 ${series.length}。20¢/80¢ 不改，只验证这两个板块的 k。`;
+  await persistRun(report, notes);
+  await persistComplement(complement, notes);
+  return readBoard();
+}
+
 export const getBacktestBoard = createServerFn({ method: "GET" }).handler(async () => {
   try {
     return await readBoard();
@@ -752,5 +862,24 @@ export const runComplementBt = createServerFn({ method: "POST" }).handler(async 
     }
   })();
   g.__orbitCompLock__ = work;
+  return work;
+});
+
+export const runFocusBt = createServerFn({ method: "POST" }).handler(async () => {
+  if (g.__orbitFocusLock__) return g.__orbitFocusLock__;
+  const work = (async () => {
+    try {
+      return await runFocusNow();
+    } catch (err) {
+      const fallback = await readBoard().catch(() => ({ run: null, report: null, complement: null }));
+      return {
+        ...fallback,
+        error: err instanceof Error ? err.message : "加样本失败",
+      };
+    } finally {
+      g.__orbitFocusLock__ = undefined;
+    }
+  })();
+  g.__orbitFocusLock__ = work;
   return work;
 });

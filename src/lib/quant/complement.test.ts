@@ -1,10 +1,11 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { complementNet, takerCostPerShare } from "./engine.ts";
+import { complementNet, mergeNet, takerCostPerShare } from "./engine.ts";
 import {
   COMP_DELAY_SEC,
   COMP_MIN_NET,
   extractComplement,
+  extractMerge,
   runComplement,
   type CompTrade,
 } from "./complement.ts";
@@ -179,8 +180,7 @@ describe("60s delay vs same-minute", () => {
     assert.equal(tr.delayT, T0 + 60 + COMP_DELAY_SEC);
     assert.equal(tr.delayYes, 0.55);
     assert.equal(tr.delayNo, 0.55);
-    const expectDelay =
-      1 - takerCostPerShare(0.55, tr.feeRate) - takerCostPerShare(0.55, tr.feeRate);
+    const expectDelay = complementNet(0.55, 0.55, tr.feeRate);
     assert.equal(Number(tr.delayNet?.toFixed(8)), Number(expectDelay.toFixed(8)));
     assert.ok(tr.sameNet > 0);
     assert.ok((tr.delayNet ?? 0) < 0);
@@ -346,5 +346,90 @@ describe("types stay unit-PnL", () => {
     assert.ok(tr);
     const unit = 1 - takerCostPerShare(tr.yesMid, tr.feeRate) - takerCostPerShare(tr.noMid, tr.feeRate);
     assert.equal(Number(tr.sameNet.toFixed(8)), Number(unit.toFixed(8)));
+  });
+});
+
+describe("merge is the other side of the same tape", () => {
+  it("does not fire mint on a rich book, but merge does", () => {
+    const s = market({
+      id: "rich",
+      yes: pts([
+        [0, 0.5],
+        [60, 0.55],
+        [120, 0.55],
+      ]),
+      no: pts([
+        [0, 0.5],
+        [60, 0.55],
+        [120, 0.55],
+      ]),
+    });
+    assert.equal(extractComplement([s]).length, 0);
+    const merge = extractMerge([s]);
+    assert.equal(merge.length, 1);
+    assert.equal(merge[0].yesMid, 0.55);
+    assert.ok(merge[0].sameNet >= COMP_MIN_NET);
+    const expectNet = mergeNet(0.55, 0.55, merge[0].feeRate);
+    assert.equal(Number(merge[0].sameNet.toFixed(8)), Number(expectNet.toFixed(8)));
+  });
+
+  it("mint gap is not counted as merge", () => {
+    const s = market({
+      id: "cheap",
+      yes: pts([
+        [0, 0.5],
+        [60, 0.4],
+        [120, 0.4],
+      ]),
+      no: pts([
+        [0, 0.5],
+        [60, 0.4],
+        [120, 0.4],
+      ]),
+    });
+    assert.equal(extractComplement([s]).length, 1);
+    assert.equal(extractMerge([s]).length, 0);
+  });
+
+  it("merge delay uses t+60 mids", () => {
+    const s = market({
+      id: "m-delay",
+      yes: pts([
+        [0, 0.5],
+        [60, 0.55],
+        [120, 0.4],
+      ]),
+      no: pts([
+        [0, 0.5],
+        [60, 0.55],
+        [120, 0.4],
+      ]),
+    });
+    const [tr] = extractMerge([s]);
+    assert.ok(tr);
+    assert.ok(tr.sameNet > 0);
+    assert.ok((tr.delayNet ?? 0) < 0);
+  });
+
+  it("runComplement attaches a merge slice", () => {
+    const rows = [
+      market({
+        id: "a",
+        yes: pts([
+          [0, 0.5],
+          [60, 0.55],
+          [120, 0.55],
+        ]),
+        no: pts([
+          [0, 0.5],
+          [60, 0.55],
+          [120, 0.55],
+        ]),
+      }),
+    ];
+    const report = runComplement(rows);
+    assert.equal(report.merge.kind, "merge");
+    assert.equal(report.merge.signalN, 1);
+    assert.equal(report.signalN, 0);
   });
 });
