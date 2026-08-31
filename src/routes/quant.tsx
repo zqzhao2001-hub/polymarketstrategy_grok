@@ -25,10 +25,12 @@ import { evaluateQuote, FEE_RATE, peakFeePerShare } from "@/lib/quant/engine";
 import { kLabel, type BacktestReport } from "@/lib/quant/backtest";
 import { KERNEL_CODE } from "@/lib/quant/kernels";
 import { CATEGORY_LABEL, FAMILY_LABEL } from "@/lib/labels";
-import { getBacktestBoard, runComplementBt, runFavoriteLongshotBt, runFocusBt, runNowcastBt } from "@/lib/server/backtest";
+import { getBacktestBoard, runComplementBt, runFavoriteLongshotBt, runFocusBt, runNegRiskBt, runNowcastBt } from "@/lib/server/backtest";
 import { listQuantBoard } from "@/lib/server/quant";
 import type { ComplementReport } from "@/lib/quant/complement";
 import type { NowcastReport } from "@/lib/quant/weather-bt";
+import type { NegRiskReport } from "@/lib/quant/negrisk";
+import { LAB_QUEUE } from "@/lib/quant/lab-queue";
 
 export const Route = createFileRoute("/quant")({
   loader: async () => {
@@ -64,13 +66,21 @@ function QuantPage() {
         </p>
         <h1 className="mt-1 text-3xl font-semibold tracking-tight">量化评测</h1>
         <p className="mt-2 max-w-2xl text-sm leading-relaxed text-muted">
-          十维记分卡、官方费用曲线、Kelly / Brier / 锋利度。回测只扫一个仓位比重，样本内最优不当结论。套利看 YES+NO 两边真实 1 分钟中间价，不看 1−p。
+          记分卡不是回测。1 分钟带上能跑的才进下面四张表；缺买卖一、缺预报、缺跨所的先挂着，不编边。
         </p>
       </header>
+
+      <LabQueue
+        longshot={bt.report}
+        complement={bt.complement}
+        nowcast={bt.nowcast}
+        negrisk={bt.negrisk}
+      />
 
       <BacktestPanel initial={bt} />
       <ComplementPanel initial={bt} />
       <WeatherPanel initial={bt} />
+      <NegRiskPanel initial={bt} />
 
       <Card>
         <h2 className="text-sm font-medium">三层数字，不要混</h2>
@@ -727,6 +737,193 @@ function WeatherPanel({
             </table>
           </div>
 
+          <Card>
+            <h3 className="text-sm font-medium">协议锁死，没有扫这些</h3>
+            <ul className="mt-3 list-disc space-y-1 pl-4 text-sm text-muted">
+              {report.protocol.locked.map((x) => (
+                <li key={x}>{x}</li>
+              ))}
+            </ul>
+          </Card>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function LabQueue({
+  longshot,
+  complement,
+  nowcast,
+  negrisk,
+}: {
+  longshot: BacktestReport | null | undefined;
+  complement: ComplementReport | null | undefined;
+  nowcast: NowcastReport | null | undefined;
+  negrisk: NegRiskReport | null | undefined;
+}) {
+  const live: Record<string, string> = {};
+  if (longshot) {
+    const fin = longshot.categories.find((c) => c.category === "finance");
+    if (fin) {
+      const k = fin.walk.robustK;
+      live["favorite-longshot"] = `金融稳健 k=${k == null || k === 0 ? "0" : kLabel(k)}，等权 ${cents(fin.unitMean)}`;
+    } else {
+      live["favorite-longshot"] = `稳健 k=${longshot.robustK == null || longshot.robustK === 0 ? "0" : kLabel(longshot.robustK)}`;
+    }
+  }
+  if (complement) {
+    live["complement_taker"] = complement.tradable
+      ? `可观察 ${cents(complement.liveDelayMean)}`
+      : `60 秒后 ${cents(complement.liveDelayMean)}，不可下单`;
+  }
+  if (nowcast) {
+    live["weather-nowcast"] = nowcast.tradable
+      ? `观察 ${cents(nowcast.delayMean)} · ${nowcast.tradeN} 笔`
+      : nowcast.reason.slice(0, 48);
+  }
+  if (negrisk) {
+    live["negrisk-weather"] = `完整集合 ${negrisk.completeN}/${negrisk.eventN} · 缺口 ${negrisk.tradeN}`;
+  }
+  const tone = (s: string) =>
+    s === "tested" ? "text-ok" : s === "next" ? "text-accent" : "text-subtle";
+  const label = (s: string) => (s === "tested" ? "已回测" : s === "next" ? "这一刀" : "缺数据");
+
+  return (
+    <section className="min-w-0 space-y-3">
+      <div>
+        <h2 className="text-lg font-semibold tracking-tight">实验室队列</h2>
+        <p className="mt-1 max-w-2xl text-sm leading-relaxed text-muted">
+          四十张记分卡里，只有带 1 分钟中间价、且不需要前瞻的才能回测。其余不是偷懒，是编出来的边不能信。
+        </p>
+      </div>
+      <div className="overflow-x-auto rounded-xl border border-border">
+        <table className="w-full min-w-[640px] text-left text-xs">
+          <thead className="bg-elevated text-subtle">
+            <tr>
+              <th className="px-3 py-3 font-medium">策略</th>
+              <th className="px-3 py-3 font-medium">家族</th>
+              <th className="px-3 py-3 font-medium">状态</th>
+              <th className="px-3 py-3 font-medium">数据</th>
+              <th className="px-3 py-3 font-medium">说明</th>
+            </tr>
+          </thead>
+          <tbody>
+            {LAB_QUEUE.map((row) => (
+              <tr key={row.id} className="border-t border-border">
+                <td className="px-3 py-2 text-fg">{row.name}</td>
+                <td className="px-3 py-2 text-muted">{row.family}</td>
+                <td className={`px-3 py-2 font-medium ${tone(row.status)}`}>{label(row.status)}</td>
+                <td className="px-3 py-2 text-subtle">{row.tape}</td>
+                <td className="px-3 py-2 text-muted">{live[row.id] ?? row.note}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
+function NegRiskPanel({
+  initial,
+}: {
+  initial: {
+    negrisk?: NegRiskReport | null;
+    error?: string;
+  };
+}) {
+  const router = useRouter();
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const report = initial.negrisk ?? null;
+
+  async function run() {
+    setBusy(true);
+    setErr("");
+    try {
+      const board = await runNegRiskBt();
+      if (board?.error) setErr(board.error);
+      await router.invalidate();
+    } catch {
+      setErr("完整集合回测失败，请再试一次。");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const monthChart = (report?.months ?? []).map((m) => ({
+    month: m.month.slice(2),
+    同分钟: Number((m.sameMean * 100).toFixed(2)),
+    "60秒": Number((m.delayMean * 100).toFixed(2)),
+  }));
+
+  return (
+    <section id="negrisk" className="min-w-0 space-y-4">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <h2 className="text-lg font-semibold tracking-tight">NegRisk · 完整温度档</h2>
+          <p className="mt-1 max-w-2xl text-sm leading-relaxed text-muted">
+            同一天、同一座城市的最高温档互斥。所有 YES 中间价加费后仍小于 $1，就买齐一套。
+            缺一档就不做——缺的可能是赢家。0.2¢ 不扫。
+          </p>
+        </div>
+        <Button onClick={() => void run()} disabled={busy}>
+          {busy ? "采集并回测中…" : "补齐档位并回测集合"}
+        </Button>
+      </div>
+      {err ? <p className="text-sm text-danger">{err}</p> : null}
+
+      {!report || report.eventN === 0 ? (
+        <Card>
+          <p className="text-sm leading-relaxed text-muted">
+            {report?.reason || "还没有按日成组的天气档。点按钮把同一天缺的温度档补齐。"}
+          </p>
+        </Card>
+      ) : (
+        <div className="min-w-0 space-y-4">
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+            <Kpi label="完整集合" value={`${report.completeN}/${report.eventN}`} hint={`${report.seriesN} 条天气`} />
+            <Kpi label="同分钟等权" value={cents(report.sameMean)} hint={`${report.tradeN} 笔缺口`} />
+            <Kpi
+              label="60 秒后"
+              value={cents(report.delayMean)}
+              hint={`存活 ${(report.surviveRate * 100).toFixed(0)}%`}
+            />
+            <Kpi
+              label="可下单"
+              value={report.tradable ? "观察" : "否"}
+              hint={report.tradable ? "规模 1 套，不是 Kelly" : "延迟后不存活或集合不齐"}
+            />
+          </div>
+          <Card className={report.tradable ? "border-accent/40" : "border-warn/40"}>
+            <p className="text-sm leading-relaxed text-fg">{report.reason}</p>
+            <p className="mt-2 text-xs text-subtle">
+              最小边 {(report.protocol.minNet * 100).toFixed(1)}¢ · 延迟 {report.protocol.delaySec}s · 扫过{" "}
+              {report.protocol.swept}
+              {report.worstMonthKey ? ` · 最差月 ${report.worstMonthKey} ${cents(report.worstMonth ?? 0)}` : ""}
+            </p>
+            {report.skipped && Object.keys(report.skipped).length ? (
+              <p className="mt-1 text-xs text-subtle">
+                跳过 {Object.entries(report.skipped).map(([k, n]) => `${k} ${n}`).join(" · ")}
+              </p>
+            ) : null}
+          </Card>
+          <Card>
+            <h3 className="text-sm font-medium">按月 · 同分钟 vs 60 秒</h3>
+            <div className="mt-3 h-56">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={monthChart} barSize={10}>
+                  <CartesianGrid stroke="#243040" vertical={false} />
+                  <XAxis dataKey="month" tick={{ fill: "#8b97a6", fontSize: 11 }} axisLine={false} tickLine={false} />
+                  <YAxis tick={{ fill: "#8b97a6", fontSize: 12 }} axisLine={false} tickLine={false} unit="¢" />
+                  <Tooltip contentStyle={{ background: "#171d27", border: "1px solid #243040", fontSize: 12 }} />
+                  <Bar dataKey="同分钟" fill="#5d6a78" radius={4} />
+                  <Bar dataKey="60秒" fill="#5eead4" radius={4} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </Card>
           <Card>
             <h3 className="text-sm font-medium">协议锁死，没有扫这些</h3>
             <ul className="mt-3 list-disc space-y-1 pl-4 text-sm text-muted">

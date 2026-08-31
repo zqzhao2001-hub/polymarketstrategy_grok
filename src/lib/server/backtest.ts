@@ -17,6 +17,7 @@ import {
   type PricePoint,
 } from "@/lib/quant/backtest";
 import { runComplement, type ComplementReport } from "@/lib/quant/complement";
+import { runNegRisk, type NegRiskReport } from "@/lib/quant/negrisk";
 import {
   cToWholeF,
   parseWxBucket,
@@ -44,6 +45,7 @@ export type BacktestBoard = {
   report: BacktestReport | null;
   complement: ComplementReport | null;
   nowcast: NowcastReport | null;
+  negrisk: NegRiskReport | null;
   error?: string;
 };
 
@@ -52,6 +54,7 @@ const g = globalThis as typeof globalThis & {
   __orbitCompLock__?: Promise<BacktestBoard>;
   __orbitFocusLock__?: Promise<BacktestBoard>;
   __orbitWxLock__?: Promise<BacktestBoard>;
+  __orbitNrLock__?: Promise<BacktestBoard>;
 };
 
 function jsonArr(raw: unknown): string[] {
@@ -990,6 +993,119 @@ async function harvestWeather(): Promise<{
   };
 }
 
+async function harvestWxSets(): Promise<{ added: number; events: number }> {
+  await ensureTapeColumns();
+  const sql = await getSql();
+  const existing = await loadSeries();
+  const have = new Set(existing.map((r) => r.tokenId));
+  const haveByEvent = new Map<string, number>();
+  for (const r of existing) {
+    if (r.category !== "weather" || !r.wxCity || !r.wxDate) continue;
+    const k = `${r.wxCity}|${r.wxDate}`;
+    haveByEvent.set(k, (haveByEvent.get(k) ?? 0) + 1);
+  }
+
+  const jobs: Array<{
+    token: string;
+    conditionId: string;
+    question: string;
+    resolved: 0 | 1;
+    volume: number;
+    created: number;
+    closed: number;
+    city: string;
+    ymd: string;
+    tz: string;
+    fill: boolean;
+  }> = [];
+
+  for (const book of WX_BOOKS) {
+    for (const offset of [0, 20, 40, 60, 80, 100, 120]) {
+      let events: WxEvent[] = [];
+      try {
+        const raw = await fetchJson(
+          `https://gamma-api.polymarket.com/events?series_id=${book.seriesId}&closed=true&limit=20&offset=${offset}&order=endDate&ascending=false`,
+        );
+        if (Array.isArray(raw)) events = raw as WxEvent[];
+      } catch {
+        continue;
+      }
+      for (const ev of events) {
+        const end = parseTs(ev.endDate) ?? parseTs(ev.closedTime);
+        if (!end) continue;
+        const ymd = ymdInZone(end, book.tz);
+        const eventKey = `${book.city}|${ymd}`;
+        const already = haveByEvent.get(eventKey) ?? 0;
+        for (const m of ev.markets ?? []) {
+          const q = String(m.question ?? "");
+          if (!parseWxBucket(q)) continue;
+          const prices = jsonArr(m.outcomePrices).map(Number).filter((n) => Number.isFinite(n));
+          if (prices.length < 2) continue;
+          const y: 0 | 1 | null = prices[0] >= 0.98 ? 1 : prices[0] <= 0.02 ? 0 : null;
+          if (y == null) continue;
+          const tokens = jsonArr(m.clobTokenIds);
+          if (!tokens[0] || have.has(tokens[0])) continue;
+          const created = parseTs(m.createdAt) ?? parseTs(ev.startDate);
+          const closed = parseTs(m.closedTime) ?? parseTs(m.endDate) ?? end;
+          if (!created || !closed || closed - created < 4 * 3600) continue;
+          const volume = Number(m.volumeNum ?? m.volume ?? 0) || 0;
+          if (volume < 20) continue;
+          jobs.push({
+            token: tokens[0],
+            conditionId: String(m.conditionId ?? ""),
+            question: q,
+            resolved: y,
+            volume,
+            created,
+            closed,
+            city: book.city,
+            ymd,
+            tz: book.tz,
+            fill: already > 0 && already < 12,
+          });
+        }
+      }
+    }
+  }
+
+  const fill = jobs.filter((j) => j.fill);
+  const rest = jobs.filter((j) => !j.fill);
+  const cap = [...fill, ...rest].slice(0, 240);
+  let inserted = 0;
+  const eventKeys = new Set<string>();
+  const chunk = 8;
+  for (let i = 0; i < cap.length; i += chunk) {
+    const slice = cap.slice(i, i + chunk);
+    const parts = await Promise.allSettled(
+      slice.map(async (job) => {
+        const yes = await loadHistory(job.token, job.created, job.closed, 4 * 3600);
+        return { job, yes };
+      }),
+    );
+    for (const p of parts) {
+      if (p.status !== "fulfilled") continue;
+      const { job, yes } = p.value;
+      if (!yes.minute || yes.points.length < 2) continue;
+      const yesJson = JSON.stringify(yes.points);
+      await sql`
+        insert into bt_series (
+          token_id, condition_id, question, category, resolved, volume,
+          created_ts, closed_ts, n_points, points_json, bar_sec,
+          wx_city, wx_event_date, wx_tz, wx_obs_json
+        ) values (
+          ${job.token}, ${job.conditionId}, ${job.question}, ${"weather"}, ${job.resolved},
+          ${job.volume}, ${job.created}, ${job.closed}, ${yes.points.length}, ${yesJson}, 60,
+          ${job.city}, ${job.ymd}, ${job.tz}, ${"[]"}
+        )
+        on conflict (token_id) do nothing
+      `;
+      inserted += 1;
+      eventKeys.add(`${job.city}|${job.ymd}`);
+    }
+  }
+  return { added: inserted, events: eventKeys.size };
+}
+
 async function persistNowcast(report: NowcastReport, notes: string): Promise<void> {
   const sql = await getSql();
   const summary = `${notes} ${report.reason}`.slice(0, 240);
@@ -1026,11 +1142,12 @@ async function readBoard(): Promise<BacktestBoard> {
   const series = await loadSeries().catch(() => [] as BtSeries[]);
   const complement = series.length ? runComplement(series) : null;
   const nowcast = series.length ? runNowcast(series) : null;
+  const negrisk = series.length ? runNegRisk(series) : null;
   if (series.length) {
     const report = runFavoriteLongshot(series);
-    return { run, report, complement, nowcast };
+    return { run, report, complement, nowcast, negrisk };
   }
-  if (!run) return { run: null, report: null, complement, nowcast };
+  if (!run) return { run: null, report: null, complement, nowcast, negrisk };
   const raw = await sql<{ report_json: string }>`select report_json from bt_runs where id = ${run.id}`;
   let report: BacktestReport | null = null;
   try {
@@ -1038,7 +1155,7 @@ async function readBoard(): Promise<BacktestBoard> {
   } catch {
     report = null;
   }
-  return { run, report, complement, nowcast };
+  return { run, report, complement, nowcast, negrisk };
 }
 
 async function runNow(): Promise<BacktestBoard> {
@@ -1097,6 +1214,38 @@ async function runNowcastNow(): Promise<BacktestBoard> {
   return readBoard();
 }
 
+async function persistNegRisk(report: NegRiskReport, notes: string): Promise<void> {
+  const sql = await getSql();
+  const summary = `${notes} ${report.reason}`.slice(0, 240);
+  await sql`
+    update strategies
+    set status = 'evaluated',
+        next_action = ${summary}
+    where slug = 'negrisk-arb'
+  `;
+  await sql`
+    insert into evaluations (strategy_id, verdict, score, body)
+    select id,
+           ${report.tradable ? "pass_with_conditions" : "fail_conditions"},
+           ${report.tradable ? 68 : 40},
+           ${report.reason}
+    from strategies where slug = 'negrisk-arb'
+      and not exists (
+        select 1 from evaluations e
+        where e.strategy_id = strategies.id and e.body = ${report.reason}
+      )
+  `;
+}
+
+async function runNegRiskNow(): Promise<BacktestBoard> {
+  const { added, events } = await harvestWxSets();
+  const series = await loadSeries();
+  const negrisk = runNegRisk(series);
+  const notes = `补齐温度档 ${added} 条，涉及 ${events} 日。完整集合 ${negrisk.completeN}/${negrisk.eventN}，缺口 ${negrisk.tradeN}。0.2¢ 不改。`;
+  await persistNegRisk(negrisk, notes);
+  return readBoard();
+}
+
 export const getBacktestBoard = createServerFn({ method: "GET" }).handler(async () => {
   try {
     return await readBoard();
@@ -1106,6 +1255,7 @@ export const getBacktestBoard = createServerFn({ method: "GET" }).handler(async 
       report: null,
       complement: null,
       nowcast: null,
+      negrisk: null,
       error: err instanceof Error ? err.message : "回测表尚未就绪",
     };
   }
@@ -1122,6 +1272,7 @@ export const runFavoriteLongshotBt = createServerFn({ method: "POST" }).handler(
         report: null,
         complement: null,
         nowcast: null,
+        negrisk: null,
       }));
       return {
         ...fallback,
@@ -1146,6 +1297,7 @@ export const runComplementBt = createServerFn({ method: "POST" }).handler(async 
         report: null,
         complement: null,
         nowcast: null,
+        negrisk: null,
       }));
       return {
         ...fallback,
@@ -1170,6 +1322,7 @@ export const runFocusBt = createServerFn({ method: "POST" }).handler(async () =>
         report: null,
         complement: null,
         nowcast: null,
+        negrisk: null,
       }));
       return {
         ...fallback,
@@ -1194,6 +1347,7 @@ export const runNowcastBt = createServerFn({ method: "POST" }).handler(async () 
         report: null,
         complement: null,
         nowcast: null,
+        negrisk: null,
       }));
       return {
         ...fallback,
@@ -1204,5 +1358,30 @@ export const runNowcastBt = createServerFn({ method: "POST" }).handler(async () 
     }
   })();
   g.__orbitWxLock__ = work;
+  return work;
+});
+
+export const runNegRiskBt = createServerFn({ method: "POST" }).handler(async () => {
+  if (g.__orbitNrLock__) return g.__orbitNrLock__;
+  const work = (async () => {
+    try {
+      return await runNegRiskNow();
+    } catch (err) {
+      const fallback = await readBoard().catch(() => ({
+        run: null,
+        report: null,
+        complement: null,
+        nowcast: null,
+        negrisk: null,
+      }));
+      return {
+        ...fallback,
+        error: err instanceof Error ? err.message : "完整集合回测失败",
+      };
+    } finally {
+      g.__orbitNrLock__ = undefined;
+    }
+  })();
+  g.__orbitNrLock__ = work;
   return work;
 });
