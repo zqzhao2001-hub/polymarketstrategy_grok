@@ -89,7 +89,7 @@ export function BacktestOverview({
   }
 
   return (
-    <section id="overview" className="min-w-0 space-y-5">
+    <section id="overview" className="min-w-0 max-w-full space-y-5 overflow-x-hidden">
       <header className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <p className="text-xs uppercase tracking-[0.18em] text-subtle">Backtests · 1m + L2 sample</p>
