@@ -4,13 +4,15 @@ import {
   complementNet,
   convertNet,
   feeRateOf,
+  implicationNet,
   mergeNet,
   negRiskSetNet,
 } from "@/lib/quant/engine";
-import { mintMergeKernel, negRiskConvertKernel, yesNoArbKernel } from "@/lib/quant/kernels";
+import { implicationKernel, mintMergeKernel, negRiskConvertKernel, yesNoArbKernel } from "@/lib/quant/kernels";
+import { implicationPairs, priceDeciles, type CalibBin } from "@/lib/arb/pairs";
 
 const UA = { "User-Agent": "OrbitDesk/1.0 (research)", Accept: "application/json" };
-const STALE_MS = 8 * 60_000;
+const STALE_MS = 3 * 60_000;
 
 export type TapeRun = {
   id: number;
@@ -99,6 +101,8 @@ export type TapeBoard = {
   trades: TapeTrade[];
   histories: TapeHistory[];
   strategies: ArbStrategyLink[];
+  calibration: CalibBin[];
+  coverage: Array<{ category: string; n: number }>;
   error?: string;
 };
 
@@ -234,10 +238,18 @@ async function loadEvents(): Promise<GammaEvent[]> {
     }
   };
   const urls = [
-    "https://gamma-api.polymarket.com/events?active=true&closed=false&limit=10&order=volume24hr&ascending=false",
-    "https://gamma-api.polymarket.com/events?active=true&closed=false&neg_risk=true&limit=6&order=volume24hr&ascending=false",
+    "https://gamma-api.polymarket.com/events?active=true&closed=false&limit=12&order=volume24hr&ascending=false",
+    "https://gamma-api.polymarket.com/events?active=true&closed=false&neg_risk=true&limit=8&order=volume24hr&ascending=false",
   ];
-  const searches = ["highest temperature", "Bitcoin Up or Down 15m", "Fed decision"];
+  const searches = [
+    "highest temperature in New York",
+    "highest temperature in Chicago",
+    "highest temperature in London",
+    "highest temperature in Miami",
+    "Bitcoin Up or Down 15m",
+    "Will Bitcoin reach",
+    "Fed decision",
+  ];
   const fetched = await Promise.allSettled([
     ...urls.map((u) => fetchJson(u)),
     ...searches.map((q) =>
@@ -252,14 +264,40 @@ async function loadEvents(): Promise<GammaEvent[]> {
       add((v as { events: unknown[] }).events);
     }
   }
-  return [...byId.values()].slice(0, 16);
+  return [...byId.values()].slice(0, 24);
+}
+
+async function hydrateEvents(events: GammaEvent[]): Promise<GammaEvent[]> {
+  const out: GammaEvent[] = [];
+  for (const ev of events) {
+    if ((ev.markets ?? []).length > 0) {
+      out.push(ev);
+      continue;
+    }
+    const slug = String(ev.slug ?? "");
+    if (!slug) {
+      out.push(ev);
+      continue;
+    }
+    try {
+      const detailed = await fetchJson(
+        `https://gamma-api.polymarket.com/events?slug=${encodeURIComponent(slug)}`,
+      );
+      const row = Array.isArray(detailed) ? detailed[0] : detailed;
+      out.push(row && typeof row === "object" ? { ...ev, ...(row as GammaEvent) } : ev);
+    } catch {
+      out.push(ev);
+    }
+  }
+  return out;
 }
 
 function pickMarkets(ev: GammaEvent, cap: number): TapeMarket[] {
   const cat = categoryOf(ev.tags, String(ev.title ?? ""));
   const out: TapeMarket[] = [];
+  const limit = ev.negRisk ? Math.max(cap, 8) : cat === "weather" ? Math.max(cap, 6) : cap;
   for (const m of ev.markets ?? []) {
-    if (out.length >= cap) break;
+    if (out.length >= limit) break;
     if (m.closed === true || m.enableOrderBook === false) continue;
     const tokens = jsonArr(m.clobTokenIds);
     if (tokens.length < 2) continue;
@@ -462,6 +500,47 @@ function scanHarvest(runId: number, rows: Harvested[]): Omit<ArbScanRow, "id" | 
       });
     }
   }
+
+  const pairs = implicationPairs(
+    rows.map((r) => ({
+      event_id: r.market.event_id,
+      question: r.market.question,
+      neg_risk: r.market.neg_risk,
+      row: r,
+    })),
+  );
+  for (const pair of pairs) {
+    const a = pair.a.row;
+    const b = pair.b.row;
+    if (a.no.ask == null || b.yes.ask == null) continue;
+    const sig = implicationKernel({
+      noAskA: a.no.ask,
+      yesAskB: b.yes.ask,
+      depthA: a.no.askSz,
+      depthB: b.yes.askSz,
+      minNet,
+      category: a.market.category,
+    });
+    const net = implicationNet(a.no.ask, b.yes.ask, feeRateOf(a.market.category));
+    out.push({
+      run_id: runId,
+      kind: "implication",
+      event_id: a.market.event_id,
+      title: `${a.market.question} ⇒ ${b.market.question}`,
+      category: a.market.category,
+      gross: 1 - a.no.ask - b.yes.ask,
+      net,
+      size_hint: sig.sizeHint,
+      verdict: sig.action === "buy_set" ? "live" : "skip",
+      reason: `${sig.reason}（${pair.aN} ⇒ ${pair.bN}）`,
+      legs_json: JSON.stringify({
+        a: a.market.question,
+        b: b.market.question,
+        noAskA: a.no.ask,
+        yesAskB: b.yes.ask,
+      }),
+    });
+  }
   return out;
 }
 
@@ -576,16 +655,26 @@ async function persist(boardParts: {
 }
 
 async function harvestNow(): Promise<void> {
-  const events = await loadEvents();
-  const markets: TapeMarket[] = [];
+  const events = await hydrateEvents(await loadEvents());
+  const pool: TapeMarket[] = [];
   for (const ev of events) {
     const cap = ev.negRisk ? 8 : 3;
     for (const m of pickMarkets(ev, cap)) {
-      if (markets.length >= 28) break;
+      if (!pool.some((x) => x.condition_id === m.condition_id)) pool.push(m);
+    }
+  }
+  const markets: TapeMarket[] = [];
+  const addAll = (rows: TapeMarket[]) => {
+    for (const m of rows) {
+      if (markets.length >= 40) return;
       if (!markets.some((x) => x.condition_id === m.condition_id)) markets.push(m);
     }
-    if (markets.length >= 28) break;
-  }
+  };
+  addAll(pool.filter((m) => m.category === "weather").slice(0, 8));
+  addAll(pool.filter((m) => m.category === "politics" || m.neg_risk).slice(0, 10));
+  addAll(pool.filter((m) => m.category === "crypto").slice(0, 8));
+  addAll(pool.filter((m) => m.category === "finance").slice(0, 6));
+  addAll(pool);
 
   const tokens = markets.flatMap((m) => [m.yes_token, m.no_token]);
   const books = await loadBooks(tokens);
@@ -607,7 +696,7 @@ async function harvestNow(): Promise<void> {
     ts: number | null;
   }> = [];
   try {
-    const raw = (await fetchJson("https://data-api.polymarket.com/trades?limit=40")) as Array<Record<string, unknown>>;
+    const raw = (await fetchJson("https://data-api.polymarket.com/trades?limit=50")) as Array<Record<string, unknown>>;
     trades = raw.map((t) => ({
       tx_hash: String(t.transactionHash ?? t.id ?? `${t.timestamp}-${t.asset}`),
       condition_id: t.conditionId ? String(t.conditionId) : null,
@@ -622,11 +711,43 @@ async function harvestNow(): Promise<void> {
   } catch {
     trades = [];
   }
+  const extraIds = harvested
+    .slice()
+    .sort((a, b) => b.market.volume24 - a.market.volume24)
+    .slice(0, 3)
+    .map((h) => h.market.condition_id);
+  const extraTrades = await Promise.allSettled(
+    extraIds.map((id) =>
+      fetchJson(`https://data-api.polymarket.com/trades?market=${encodeURIComponent(id)}&limit=12`),
+    ),
+  );
+  for (const p of extraTrades) {
+    if (p.status !== "fulfilled" || !Array.isArray(p.value)) continue;
+    for (const t of p.value as Array<Record<string, unknown>>) {
+      trades.push({
+        tx_hash: String(t.transactionHash ?? t.id ?? `${t.timestamp}-${t.asset}`),
+        condition_id: t.conditionId ? String(t.conditionId) : null,
+        token_id: t.asset ? String(t.asset) : null,
+        title: String(t.title ?? ""),
+        outcome: String(t.outcome ?? ""),
+        side: String(t.side ?? ""),
+        price: Number(t.price) || null,
+        size: Number(t.size) || null,
+        ts: Number(t.timestamp) || null,
+      });
+    }
+  }
+  const seenTx = new Set<string>();
+  trades = trades.filter((t) => {
+    if (!t.tx_hash || seenTx.has(t.tx_hash)) return false;
+    seenTx.add(t.tx_hash);
+    return true;
+  });
 
   const histTargets = harvested
     .filter((h) => (h.market.volume24 || 0) > 0 && h.market.yes_token)
     .sort((a, b) => b.market.volume24 - a.market.volume24)
-    .slice(0, 8);
+    .slice(0, 14);
   const histories: Array<{ token_id: string; points: PricePoint[] }> = [];
   const histParts = await Promise.allSettled(
     histTargets.map(async (h) => {
@@ -692,7 +813,15 @@ async function readBoard(): Promise<TapeBoard> {
     order by priority asc, confidence desc
   `;
 
-  const histTokens = markets.slice(0, 6).map((m) => m.yes_token).filter(Boolean);
+  const histTokens: string[] = [];
+  for (const cat of ["weather", "politics", "finance", "crypto", "sports"]) {
+    const m = markets.find((x) => x.category === cat && x.yes_token);
+    if (m && !histTokens.includes(m.yes_token)) histTokens.push(m.yes_token);
+  }
+  for (const m of markets) {
+    if (histTokens.length >= 6) break;
+    if (m.yes_token && !histTokens.includes(m.yes_token)) histTokens.push(m.yes_token);
+  }
   const histories: TapeHistory[] = [];
   for (const token of histTokens) {
     const points = await sql<PricePoint>`
@@ -703,7 +832,15 @@ async function readBoard(): Promise<TapeBoard> {
     histories.push({ token_id: token, question: q, points });
   }
 
-  return { run, markets, scans, trades, histories, strategies: stratRows };
+  const prices = markets.map((m) => m.yes_price).filter((x): x is number => x != null && x > 0 && x < 1);
+  const calibration = priceDeciles(prices);
+  const covMap = new Map<string, number>();
+  for (const m of markets) covMap.set(m.category, (covMap.get(m.category) ?? 0) + 1);
+  const coverage = [...covMap.entries()]
+    .map(([category, n]) => ({ category, n }))
+    .sort((a, b) => b.n - a.n);
+
+  return { run, markets, scans, trades, histories, strategies: stratRows, calibration, coverage };
 }
 
 async function ensureHarvest(force: boolean): Promise<TapeBoard> {
@@ -725,6 +862,8 @@ async function ensureHarvest(force: boolean): Promise<TapeBoard> {
         trades: [],
         histories: [],
         strategies: [],
+        calibration: [],
+        coverage: [],
       }));
       return {
         ...fallback,

@@ -77,8 +77,8 @@ export const ARB_PLAYS: ArbPlay[] = [
     title: "逻辑蕴含",
     oneLiner: "A 蕴含 B 则 P(A)≤P(B)。买 NO_A 和 YES_B，任意实现路径兑付 ≥1。",
     formula: "net = 1 − ask_NO_A − ask_YES_B − fees",
-    live: false,
-    caveat: "约束要人工核对。匹配错事件等于方向赌。",
+    live: true,
+    caveat: "只扫 reach/at least 这类单调阈值。NegRisk 互斥档不当蕴含。约束仍要人工核对。",
   },
   {
     key: "election_atomic",
