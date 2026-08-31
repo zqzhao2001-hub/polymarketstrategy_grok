@@ -61,6 +61,17 @@ export type WxCityRow = {
   surviveRate: number;
 };
 
+export type WxSeason = "DJF" | "MAM" | "JJA" | "SON";
+
+export type WxSeasonRow = {
+  season: WxSeason;
+  n: number;
+  months: number;
+  sameMean: number;
+  delayMean: number;
+  surviveRate: number;
+};
+
 export type NowcastReport = {
   protocol: {
     strategy: "weather-nowcast";
@@ -84,6 +95,7 @@ export type NowcastReport = {
   worstMonthKey: string;
   months: WxMonthRow[];
   cities: WxCityRow[];
+  seasons: WxSeasonRow[];
   tradable: boolean;
   reason: string;
 };
@@ -194,6 +206,14 @@ function lockQ(hoursLeft: number): number {
   const stationErr = 0.03;
   const clockErr = hoursLeft > 6 ? 0.04 : hoursLeft > 1 ? 0.015 : 0.005;
   return 1 - stationErr - clockErr;
+}
+
+export function seasonOf(month: string): WxSeason {
+  const m = Number(month.slice(5, 7));
+  if (m === 12 || m <= 2) return "DJF";
+  if (m <= 5) return "MAM";
+  if (m <= 8) return "JJA";
+  return "SON";
 }
 
 function meanOf(xs: number[]): number {
@@ -410,10 +430,34 @@ export function runNowcast(series: BtSeries[]): NowcastReport {
     })
     .sort((a, b) => b.n - a.n);
 
+  const SEASON_ORDER: WxSeason[] = ["DJF", "MAM", "JJA", "SON"];
+  const seasonMap = new Map<WxSeason, WxTrade[]>();
+  for (const t of trades) {
+    const s = seasonOf(monthKey(t.t));
+    const list = seasonMap.get(s);
+    if (list) list.push(t);
+    else seasonMap.set(s, [t]);
+  }
+  const seasons: WxSeasonRow[] = SEASON_ORDER.map((season) => {
+    const rows = seasonMap.get(season) ?? [];
+    const d = rows.map((r) => r.delayUnit).filter((x): x is number => x != null);
+    const monthSet = new Set(rows.map((r) => monthKey(r.t)));
+    return {
+      season,
+      n: rows.length,
+      months: monthSet.size,
+      sameMean: meanOf(rows.map((r) => r.unitPnl)),
+      delayMean: meanOf(d),
+      surviveRate: d.length ? d.filter((x) => x > 0).length / d.length : 0,
+    };
+  });
+  const nonSummerMonths = active.filter((m) => seasonOf(m.month) !== "JJA").length;
+
   const tradable =
     trades.length >= WX_MIN_TRADES &&
     active.length >= WX_MIN_MONTHS &&
-    delayMean > 0;
+    delayMean > 0 &&
+    nonSummerMonths >= 1;
 
   let reason: string;
   if (weather.length < 4) {
@@ -422,6 +466,8 @@ export function runNowcast(series: BtSeries[]): NowcastReport {
     reason = `锁仓信号 ${trades.length} 笔，不足 ${WX_MIN_TRADES}。观测越过阈值且费后仍有 3¢ 才下。`;
   } else if (active.length < WX_MIN_MONTHS) {
     reason = `有成交月 ${active.length}，不足 ${WX_MIN_MONTHS}。`;
+  } else if (nonSummerMonths < 1) {
+    reason = `60 秒后等权 ${formatCents(delayMean)}，但成交月全在夏季。冬天/春秋未验证，不能当全年边。`;
   } else if (delayMean <= 0) {
     reason = `60 秒后等权 ${formatCents(delayMean)}。同分钟 ${formatCents(sameMean)} 只是理论上界。`;
   } else {
@@ -442,6 +488,7 @@ export function runNowcast(series: BtSeries[]): NowcastReport {
         "死档买 NO 必须用真实 NO 中间价",
         "第一根合格 METAR，规模 1 份",
         "热门长尾不混天气",
+        "可下单至少要有一个非夏季成交月",
       ],
     },
     seriesN: weather.length,
@@ -457,6 +504,7 @@ export function runNowcast(series: BtSeries[]): NowcastReport {
     worstMonthKey,
     months,
     cities,
+    seasons,
     tradable,
     reason,
   };

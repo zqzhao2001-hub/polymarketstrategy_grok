@@ -793,6 +793,7 @@ const WX_BOOKS = [
   { seriesId: "10005", city: "NYC", station: "LGA", tz: "America/New_York" },
   { seriesId: "10726", city: "Chicago", station: "ORD", tz: "America/Chicago" },
   { seriesId: "10728", city: "Miami", station: "MIA", tz: "America/New_York" },
+  { seriesId: "10727", city: "Dallas", station: "DAL", tz: "America/Chicago" },
   { seriesId: "10006", city: "London", station: "EGLC", tz: "Europe/London" },
 ] as const;
 
@@ -879,7 +880,7 @@ async function harvestWeather(): Promise<{
   }> = [];
 
   for (const book of WX_BOOKS) {
-    for (const offset of [0, 20, 40, 60, 80, 100, 120, 140, 160, 180]) {
+    for (const offset of [0, 20, 40, 60, 80, 100, 120, 140, 160, 180, 200, 220]) {
       let events: WxEvent[] = [];
       try {
         const raw = await fetchJson(
@@ -931,9 +932,10 @@ async function harvestWeather(): Promise<{
     }
   }
 
-  const older = jobs.filter((j) => j.ymd < "2026-07-01");
-  const newer = jobs.filter((j) => j.ymd >= "2026-07-01");
-  const cap = [...older, ...newer].slice(0, 180);
+  const winter = jobs.filter((j) => j.ymd < "2026-06-01");
+  const london = jobs.filter((j) => j.ymd >= "2026-06-01" && j.city === "London");
+  const rest = jobs.filter((j) => j.ymd >= "2026-06-01" && j.city !== "London");
+  const cap = [...winter, ...london, ...rest].slice(0, 200);
   let inserted = 0;
   const byCity: Record<string, number> = {};
   const chunk = 8;

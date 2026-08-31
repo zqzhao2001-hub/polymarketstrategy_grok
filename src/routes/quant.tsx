@@ -571,6 +571,14 @@ function WeatherPanel({
     同分钟: Number((c.sameMean * 100).toFixed(2)),
     "60秒": Number((c.delayMean * 100).toFixed(2)),
   }));
+  const seasonChart = (report?.seasons ?? [])
+    .filter((s) => s.n > 0)
+    .map((s) => ({
+      季: s.season,
+      同分钟: Number((s.sameMean * 100).toFixed(2)),
+      "60秒": Number((s.delayMean * 100).toFixed(2)),
+      笔数: s.n,
+    }));
   const monthChart = (report?.months ?? []).map((m) => ({
     month: m.month.slice(2),
     同分钟: Number((m.sameMean * 100).toFixed(2)),
@@ -585,7 +593,8 @@ function WeatherPanel({
           <h2 className="text-lg font-semibold tracking-tight">天气 nowcast · METAR 锁仓</h2>
           <p className="mt-1 max-w-2xl text-sm leading-relaxed text-muted">
             热门长尾已经走完。这里用 IEM 小时观测的当日最高温，对 1 分钟中间价。
-            越过「°F or higher」买 YES；地板档已被越过则买真实 NO。3¢ 与时钟误差不扫。
+            越过「°F or higher」买 YES；地板档已被越过则买真实 NO。3¢ 不扫。
+            夏季边不能直接当全年，冬春要单独看。
           </p>
         </div>
         <Button onClick={() => void run()} disabled={busy}>
@@ -656,13 +665,13 @@ function WeatherPanel({
               </div>
             </Card>
             <Card>
-              <h3 className="text-sm font-medium">按月</h3>
-              <p className="mt-1 text-xs text-subtle">空月是当天没有锁仓信号，不是没采到盘。</p>
+              <h3 className="text-sm font-medium">按季节</h3>
+              <p className="mt-1 text-xs text-subtle">DJF 冬 / MAM 春 / JJA 夏 / SON 秋。夏季正边不能外推。</p>
               <div className="mt-3 h-56">
                 <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={monthChart} barSize={10}>
+                  <BarChart data={seasonChart} barSize={18}>
                     <CartesianGrid stroke="#243040" vertical={false} />
-                    <XAxis dataKey="month" tick={{ fill: "#8b97a6", fontSize: 11 }} axisLine={false} tickLine={false} />
+                    <XAxis dataKey="季" tick={{ fill: "#8b97a6", fontSize: 11 }} axisLine={false} tickLine={false} />
                     <YAxis tick={{ fill: "#8b97a6", fontSize: 12 }} axisLine={false} tickLine={false} unit="¢" />
                     <Tooltip contentStyle={{ background: "#171d27", border: "1px solid #243040", fontSize: 12 }} />
                     <Bar dataKey="60秒" fill="#5eead4" radius={4} />
@@ -671,6 +680,21 @@ function WeatherPanel({
               </div>
             </Card>
           </div>
+          <Card>
+            <h3 className="text-sm font-medium">按月</h3>
+            <p className="mt-1 text-xs text-subtle">空月是当天没有锁仓信号，不是没采到盘。</p>
+            <div className="mt-3 h-56">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={monthChart} barSize={10}>
+                  <CartesianGrid stroke="#243040" vertical={false} />
+                  <XAxis dataKey="month" tick={{ fill: "#8b97a6", fontSize: 11 }} axisLine={false} tickLine={false} />
+                  <YAxis tick={{ fill: "#8b97a6", fontSize: 12 }} axisLine={false} tickLine={false} unit="¢" />
+                  <Tooltip contentStyle={{ background: "#171d27", border: "1px solid #243040", fontSize: 12 }} />
+                  <Bar dataKey="60秒" fill="#5eead4" radius={4} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </Card>
 
           <div className="overflow-x-auto rounded-xl border border-border">
             <table className="w-full min-w-[520px] text-left text-xs">

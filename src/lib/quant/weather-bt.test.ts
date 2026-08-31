@@ -271,4 +271,43 @@ describe("runNowcast", () => {
     assert.equal(report.tradable, false);
     assert.ok(report.delayMean < 0);
   });
+
+  it("summer-only edge is not tradable", () => {
+    const series: BtSeries[] = [];
+    const days = ["2026-06-15", "2026-07-15", "2026-08-15"];
+    for (const day of days) {
+      const t = zoneMidnightUnix(day, "America/New_York") + 15 * 3600;
+      for (let i = 0; i < 5; i++) {
+        series.push(
+          wx({
+            id: `${day}-${i}`,
+            q: "Will the highest temperature in NYC be 73°F or below on August 30?",
+            y: 0,
+            date: day,
+            yes: [
+              { t: t - 60, p: 0.2 },
+              { t, p: 0.18 },
+            ],
+            no: [
+              { t: t - 60, p: 0.2 },
+              { t, p: 0.22 },
+              { t: t + 60, p: 0.21 },
+            ],
+            obs: [
+              { t: t - 3600, p: 70 },
+              { t, p: 80 },
+            ],
+            created: t - 7200,
+            closed: t + 10 * 3600,
+          }),
+        );
+      }
+    }
+    const report = runNowcast(series);
+    assert.ok(report.tradeN >= 12);
+    assert.ok(report.delayMean > 0);
+    assert.equal(report.tradable, false);
+    assert.equal(report.seasons.find((s) => s.season === "JJA")?.n, 15);
+    assert.equal(report.seasons.find((s) => s.season === "DJF")?.n, 0);
+  });
 });
