@@ -4,7 +4,7 @@ node_modules/
 .nitro/
 dist/
 screenshots/
-artifacts/
+.data/
 .grok/
 *.log
 .env
