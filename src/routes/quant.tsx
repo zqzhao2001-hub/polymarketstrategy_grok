@@ -31,6 +31,7 @@ import { listQuantBoard } from "@/lib/server/quant";
 import type { ComplementReport } from "@/lib/quant/complement";
 import type { NowcastReport } from "@/lib/quant/weather-bt";
 import type { NegRiskReport } from "@/lib/quant/negrisk";
+import type { LadderReport } from "@/lib/quant/ladder-bt";
 import { LAB_QUEUE } from "@/lib/quant/lab-queue";
 
 export const Route = createFileRoute("/quant")({
@@ -76,12 +77,14 @@ function QuantPage() {
         complement={bt.complement}
         nowcast={bt.nowcast}
         negrisk={bt.negrisk}
+        ladder={bt.ladder}
         pmxt={bt.pmxt}
       />
 
       <BacktestPanel initial={bt} />
       <ComplementPanel initial={bt} />
       <WeatherPanel initial={bt} />
+      <LadderPanel initial={bt} />
       <NegRiskPanel initial={bt} />
       <PmxtPanel initial={bt} />
 
@@ -778,12 +781,14 @@ function LabQueue({
   complement,
   nowcast,
   negrisk,
+  ladder,
   pmxt,
 }: {
   longshot: BacktestReport | null | undefined;
   complement: ComplementReport | null | undefined;
   nowcast: NowcastReport | null | undefined;
   negrisk: NegRiskReport | null | undefined;
+  ladder: LadderReport | null | undefined;
   pmxt: PmxtReport | null | undefined;
 }) {
   const live: Record<string, string> = {};
@@ -808,6 +813,11 @@ function LabQueue({
   }
   if (negrisk) {
     live["negrisk-weather"] = `完整集合 ${negrisk.completeN}/${negrisk.eventN} · 缺口 ${negrisk.tradeN}`;
+  }
+  if (ladder) {
+    live["weather-ladder"] = ladder.tradable
+      ? `观察 ${cents(ladder.delayMean)} · ${ladder.tradeN} 笔`
+      : ladder.reason.slice(0, 52);
   }
   if (pmxt) {
     live["maker-complement"] = pmxt.sampleHour
@@ -850,6 +860,98 @@ function LabQueue({
           </tbody>
         </table>
       </div>
+    </section>
+  );
+}
+
+function LadderPanel({
+  initial,
+}: {
+  initial: { ladder?: LadderReport | null };
+}) {
+  const report = initial.ladder ?? null;
+  const monthRows = (report?.months ?? []).map((m) => ({
+    月: m.month.slice(5),
+    同分钟: Number((m.sameMean * 100).toFixed(1)),
+    延迟: Number((m.delayMean * 100).toFixed(1)),
+  }));
+  const cityRows = (report?.cities ?? []).map((c) => ({
+    城: c.city,
+    同分钟: Number((c.sameMean * 100).toFixed(1)),
+    延迟: Number((c.delayMean * 100).toFixed(1)),
+  }));
+
+  return (
+    <section id="ladder" className="min-w-0 space-y-4">
+      <div>
+        <h2 className="text-lg font-semibold tracking-tight">天气阶梯 · 昨日最高温</h2>
+        <p className="mt-1 max-w-2xl text-sm leading-relaxed text-muted">
+          预报是结算站昨天的最高温，零点就知道。不是当日观测，也还不是 GFS。
+          RMSE 2.7°F，带宽 ±4°F，只买内档集合。本地 08:00–12:00 第一根对齐的 1 分钟，延迟 60 秒。
+        </p>
+      </div>
+      {!report ? (
+        <Card>
+          <p className="text-sm text-muted">还没有阶梯结果。先补昨日最高温。</p>
+        </Card>
+      ) : (
+        <div className="min-w-0 space-y-4">
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+            <Kpi label="事件 / 有预报" value={`${report.eventN}`} hint={`昨日最高 ${report.persistN}`} />
+            <Kpi label="同分钟等权" value={cents(report.sameMean)} hint={`${report.tradeN} 套`} />
+            <Kpi label="60 秒后" value={cents(report.delayMean)} hint={`存活 ${(report.surviveRate * 100).toFixed(0)}%`} />
+            <Kpi label="可下单" value={report.tradable ? "观察" : "否"} hint="规模 1 套，不是 Kelly" />
+          </div>
+          <Card className="border-warn/40">
+            <p className="text-sm leading-relaxed text-fg">{report.reason}</p>
+            <p className="mt-2 text-xs text-subtle">
+              RMSE {report.protocol.rmseF}°F · 带宽 ±{report.protocol.bandF}°F · 成本上限 ${report.protocol.maxCost} · 扫过 {report.protocol.swept}
+            </p>
+          </Card>
+          {monthRows.length ? (
+            <Card>
+              <h3 className="text-sm font-medium">按月 · 同分钟 vs 60 秒</h3>
+              <div className="mt-3 h-48">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={monthRows} barGap={2} barSize={12}>
+                    <CartesianGrid stroke="#243040" vertical={false} />
+                    <XAxis dataKey="月" tick={{ fill: "#8b97a6", fontSize: 12 }} axisLine={false} tickLine={false} />
+                    <YAxis tick={{ fill: "#8b97a6", fontSize: 12 }} axisLine={false} tickLine={false} unit="¢" />
+                    <Tooltip contentStyle={{ background: "#171d27", border: "1px solid #243040", fontSize: 12 }} />
+                    <Bar dataKey="同分钟" fill="#5eead4" radius={3} />
+                    <Bar dataKey="延迟" fill="#fbbf24" radius={3} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </Card>
+          ) : null}
+          {cityRows.length ? (
+            <Card>
+              <h3 className="text-sm font-medium">按城市</h3>
+              <div className="mt-3 h-40">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={cityRows} barGap={2} barSize={14}>
+                    <CartesianGrid stroke="#243040" vertical={false} />
+                    <XAxis dataKey="城" tick={{ fill: "#8b97a6", fontSize: 12 }} axisLine={false} tickLine={false} />
+                    <YAxis tick={{ fill: "#8b97a6", fontSize: 12 }} axisLine={false} tickLine={false} unit="¢" />
+                    <Tooltip contentStyle={{ background: "#171d27", border: "1px solid #243040", fontSize: 12 }} />
+                    <Bar dataKey="同分钟" fill="#5eead4" radius={3} />
+                    <Bar dataKey="延迟" fill="#fbbf24" radius={3} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </Card>
+          ) : null}
+          <Card>
+            <h3 className="text-sm font-medium">跳过</h3>
+            <p className="mt-2 text-sm text-muted">
+              {Object.entries(report.skipped)
+                .map(([k, n]) => `${k} ${n}`)
+                .join(" · ") || "无"}
+            </p>
+          </Card>
+        </div>
+      )}
     </section>
   );
 }

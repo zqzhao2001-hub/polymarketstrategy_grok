@@ -47,9 +47,9 @@ export const LAB_QUEUE: LabRow[] = [
     id: "weather-ladder",
     name: "天气阶梯",
     family: "天气",
-    status: "next",
+    status: "tested",
     tape: "1 分钟 + 昨日站最高",
-    note: "GFS 归档目前限流。先用结算站昨日最高当预报，不是当日观测。",
+    note: "昨日最高温阶梯已跑。19 套、+12¢、只有 7–8 月，不足 3 个月。",
   },
   {
     id: "weather-ensemble",

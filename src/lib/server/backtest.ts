@@ -18,6 +18,7 @@ import {
 } from "@/lib/quant/backtest";
 import { runComplement, type ComplementReport } from "@/lib/quant/complement";
 import { runNegRisk, type NegRiskReport } from "@/lib/quant/negrisk";
+import { runLadder, type LadderReport } from "@/lib/quant/ladder-bt";
 import { runPmxtIngest } from "@/lib/server/pmxt";
 import type { PmxtReport } from "@/lib/quant/pmxt";
 import {
@@ -48,6 +49,7 @@ export type BacktestBoard = {
   complement: ComplementReport | null;
   nowcast: NowcastReport | null;
   negrisk: NegRiskReport | null;
+  ladder: LadderReport | null;
   pmxt: PmxtReport | null;
   error?: string;
 };
@@ -61,6 +63,8 @@ const g = globalThis as typeof globalThis & {
   __orbitFillLock__?: Promise<BacktestBoard>;
   __orbitPmxtLock__?: Promise<BacktestBoard>;
   __orbitPmxtReport__?: PmxtReport;
+  __orbitLdLock__?: Promise<BacktestBoard>;
+  __orbitLdReport__?: LadderReport;
 };
 
 function jsonArr(raw: unknown): string[] {
@@ -1203,11 +1207,13 @@ async function readBoard(): Promise<BacktestBoard> {
   const complement = series.length ? runComplement(series) : null;
   const nowcast = series.length ? runNowcast(series) : null;
   const negrisk = series.length ? runNegRisk(series) : null;
+  const ladder = series.length ? runLadder(series) : null;
+  const pmxt = g.__orbitPmxtReport__ ?? null;
   if (series.length) {
     const report = runFavoriteLongshot(series);
-    return { run, report, complement, nowcast, negrisk, pmxt: g.__orbitPmxtReport__ ?? null };
+    return { run, report, complement, nowcast, negrisk, ladder, pmxt };
   }
-  if (!run) return { run: null, report: null, complement, nowcast, negrisk, pmxt: g.__orbitPmxtReport__ ?? null };
+  if (!run) return { run: null, report: null, complement, nowcast, negrisk, ladder, pmxt };
   const raw = await sql<{ report_json: string }>`select report_json from bt_runs where id = ${run.id}`;
   let report: BacktestReport | null = null;
   try {
@@ -1215,7 +1221,7 @@ async function readBoard(): Promise<BacktestBoard> {
   } catch {
     report = null;
   }
-  return { run, report, complement, nowcast, negrisk, pmxt: g.__orbitPmxtReport__ ?? null };
+  return { run, report, complement, nowcast, negrisk, ladder, pmxt };
 }
 
 async function runNow(): Promise<BacktestBoard> {
@@ -1316,6 +1322,7 @@ export const getBacktestBoard = createServerFn({ method: "GET" }).handler(async 
       complement: null,
       nowcast: null,
       negrisk: null,
+      ladder: null,
       pmxt: null,
       error: err instanceof Error ? err.message : "回测表尚未就绪",
     };
@@ -1334,6 +1341,7 @@ export const runFavoriteLongshotBt = createServerFn({ method: "POST" }).handler(
         complement: null,
         nowcast: null,
         negrisk: null,
+        ladder: null,
         pmxt: null,
       }));
       return {
@@ -1360,6 +1368,7 @@ export const runComplementBt = createServerFn({ method: "POST" }).handler(async 
         complement: null,
         nowcast: null,
         negrisk: null,
+        ladder: null,
         pmxt: null,
       }));
       return {
@@ -1386,6 +1395,7 @@ export const runFocusBt = createServerFn({ method: "POST" }).handler(async () =>
         complement: null,
         nowcast: null,
         negrisk: null,
+        ladder: null,
         pmxt: null,
       }));
       return {
@@ -1412,6 +1422,7 @@ export const runNowcastBt = createServerFn({ method: "POST" }).handler(async () 
         complement: null,
         nowcast: null,
         negrisk: null,
+        ladder: null,
         pmxt: null,
       }));
       return {
@@ -1438,6 +1449,7 @@ export const runNegRiskBt = createServerFn({ method: "POST" }).handler(async () 
         complement: null,
         nowcast: null,
         negrisk: null,
+        ladder: null,
         pmxt: null,
       }));
       return {
@@ -1469,6 +1481,7 @@ export const runDataFillBt = createServerFn({ method: "POST" }).handler(async ()
         complement: null,
         nowcast: null,
         negrisk: null,
+        ladder: null,
         pmxt: null,
       }));
       return {
@@ -1505,6 +1518,7 @@ export const runPmxtBt = createServerFn({ method: "POST" }).handler(async () => 
         complement: null,
         nowcast: null,
         negrisk: null,
+        ladder: null,
         pmxt: null,
       }));
       return {
