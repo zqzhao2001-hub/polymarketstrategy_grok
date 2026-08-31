@@ -1193,6 +1193,17 @@ async function persistNowcast(report: NowcastReport, notes: string): Promise<voi
   `;
 }
 
+function slimBoard(board: BacktestBoard): BacktestBoard {
+  const report = board.report
+    ? {
+        ...board.report,
+        trades: [],
+        equity: board.report.equity.slice(-24),
+      }
+    : board.report;
+  return { ...board, report };
+}
+
 async function readBoard(): Promise<BacktestBoard> {
   const sql = await getSql();
   const runs = await sql<BacktestRun>`
@@ -1211,9 +1222,9 @@ async function readBoard(): Promise<BacktestBoard> {
   const pmxt = g.__orbitPmxtReport__ ?? null;
   if (series.length) {
     const report = runFavoriteLongshot(series);
-    return { run, report, complement, nowcast, negrisk, ladder, pmxt };
+    return slimBoard({ run, report, complement, nowcast, negrisk, ladder, pmxt });
   }
-  if (!run) return { run: null, report: null, complement, nowcast, negrisk, ladder, pmxt };
+  if (!run) return slimBoard({ run: null, report: null, complement, nowcast, negrisk, ladder, pmxt });
   const raw = await sql<{ report_json: string }>`select report_json from bt_runs where id = ${run.id}`;
   let report: BacktestReport | null = null;
   try {
@@ -1221,7 +1232,7 @@ async function readBoard(): Promise<BacktestBoard> {
   } catch {
     report = null;
   }
-  return { run, report, complement, nowcast, negrisk, ladder, pmxt };
+  return slimBoard({ run, report, complement, nowcast, negrisk, ladder, pmxt });
 }
 
 async function runNow(): Promise<BacktestBoard> {

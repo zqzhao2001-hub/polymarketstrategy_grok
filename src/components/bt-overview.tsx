@@ -115,7 +115,7 @@ export function BacktestOverview({
         ))}
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div className="grid min-w-0 gap-4 xl:grid-cols-2">
         <Card className="min-w-0">
           <h3 className="text-sm font-medium">同秒 vs 60 秒后</h3>
           <p className="mt-1 text-xs text-subtle">单位 ¢ / 份。长尾的「延迟」是滚动等权，不是 60 秒。</p>
