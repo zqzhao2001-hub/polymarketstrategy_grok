@@ -33,6 +33,7 @@ import type { NowcastReport } from "@/lib/quant/weather-bt";
 import type { NegRiskReport } from "@/lib/quant/negrisk";
 import type { LadderReport } from "@/lib/quant/ladder-bt";
 import { LAB_QUEUE } from "@/lib/quant/lab-queue";
+import { BacktestOverview } from "@/components/bt-overview";
 
 export const Route = createFileRoute("/quant")({
   loader: async () => {
@@ -66,11 +67,13 @@ function QuantPage() {
         <p className="text-xs uppercase tracking-[0.18em] text-subtle">
           Scoring · prediction markets
         </p>
-        <h1 className="mt-1 text-3xl font-semibold tracking-tight">量化评测</h1>
+        <h1 className="mt-1 text-3xl font-semibold tracking-tight">回测与评测</h1>
         <p className="mt-2 max-w-2xl text-sm leading-relaxed text-muted">
-          记分卡不是回测。1 分钟带上能跑的才进下面四张表；缺买卖一、缺预报、缺跨所的先挂着，不编边。
+          上面是已经跑过的全部回测。下面是各家细表和记分卡。不下单。
         </p>
       </header>
+
+      <BacktestOverview board={bt} mode="hash" />
 
       <LabQueue
         longshot={bt.report}

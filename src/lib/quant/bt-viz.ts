@@ -1,0 +1,162 @@
+import type { BacktestReport } from "./backtest.ts";
+import type { ComplementReport } from "./complement.ts";
+import type { NowcastReport } from "./weather-bt.ts";
+import type { LadderReport } from "./ladder-bt.ts";
+import type { NegRiskReport } from "./negrisk.ts";
+import type { PmxtReport } from "./pmxt.ts";
+
+export type VizVerdict = "falsified" | "watch" | "thin";
+
+export type FamilyViz = {
+  id: string;
+  name: string;
+  family: string;
+  href: string;
+  n: number;
+  nLabel: string;
+  same: number;
+  delay: number;
+  survive: number;
+  delayLabel: string;
+  verdict: VizVerdict;
+  note: string;
+  months: Array<{ month: string; delay: number; n: number }>;
+};
+
+export type BacktestBoardLite = {
+  report?: BacktestReport | null;
+  complement?: ComplementReport | null;
+  nowcast?: NowcastReport | null;
+  ladder?: LadderReport | null;
+  negrisk?: NegRiskReport | null;
+  pmxt?: PmxtReport | null;
+};
+
+export function familiesFromBoard(bt: BacktestBoardLite): FamilyViz[] {
+  const out: FamilyViz[] = [];
+  const ls = bt.report;
+  if (ls) {
+    out.push({
+      id: "longshot",
+      name: "热门长尾",
+      family: "校准",
+      href: "backtest",
+      n: ls.tradeN,
+      nLabel: "笔",
+      same: ls.unit.allMean,
+      delay: ls.walk.unitAfterFirst,
+      survive: 0,
+      delayLabel: "滚动等权",
+      verdict: ls.robustK === 0 || ls.walk.unitAfterFirst <= 0 ? "falsified" : "watch",
+      note: ls.reason.slice(0, 72),
+      months: ls.walk.months
+        .filter((m) => m.traded)
+        .map((m) => ({ month: m.month, delay: m.unitMean, n: m.n })),
+    });
+  }
+  const cp = bt.complement;
+  if (cp) {
+    out.push({
+      id: "complement",
+      name: "YES+NO 拆合",
+      family: "套利",
+      href: "complement",
+      n: cp.liveN,
+      nLabel: "对",
+      same: cp.liveSameMean,
+      delay: cp.liveDelayMean,
+      survive: cp.liveSurviveRate,
+      delayLabel: "60 秒后",
+      verdict: cp.liveDelayMean <= 0 ? "falsified" : "watch",
+      note: cp.reason.slice(0, 72),
+      months: cp.months.map((m) => ({ month: m.month, delay: m.delayMean, n: m.liveN })),
+    });
+  }
+  const wx = bt.nowcast;
+  if (wx) {
+    out.push({
+      id: "nowcast",
+      name: "天气死档",
+      family: "天气",
+      href: "nowcast",
+      n: wx.tradeN,
+      nLabel: "笔",
+      same: wx.sameMean,
+      delay: wx.delayMean,
+      survive: wx.surviveRate,
+      delayLabel: "60 秒后",
+      verdict: wx.tradable ? "watch" : wx.tradeN >= 12 && wx.delayMean > 0 ? "watch" : "thin",
+      note: wx.reason.slice(0, 72),
+      months: wx.months.map((m) => ({ month: m.month, delay: m.delayMean, n: m.n })),
+    });
+  }
+  const ld = bt.ladder;
+  if (ld) {
+    out.push({
+      id: "ladder",
+      name: "天气阶梯",
+      family: "天气",
+      href: "ladder",
+      n: ld.tradeN,
+      nLabel: "套",
+      same: ld.sameMean,
+      delay: ld.delayMean,
+      survive: ld.surviveRate,
+      delayLabel: "60 秒后",
+      verdict: ld.months.filter((m) => m.n > 0).length < 3 ? "thin" : ld.delayMean > 0 ? "watch" : "falsified",
+      note: ld.reason.slice(0, 72),
+      months: ld.months.map((m) => ({ month: m.month, delay: m.delayMean, n: m.n })),
+    });
+  }
+  const nr = bt.negrisk;
+  if (nr) {
+    out.push({
+      id: "negrisk",
+      name: "完整温度档",
+      family: "套利",
+      href: "negrisk",
+      n: nr.tradeN,
+      nLabel: "套",
+      same: nr.sameMean,
+      delay: nr.delayMean,
+      survive: nr.surviveRate,
+      delayLabel: "60 秒后",
+      verdict: nr.tradeN < 8 ? "thin" : nr.delayMean <= 0 ? "falsified" : "watch",
+      note: nr.reason.slice(0, 72),
+      months: nr.months.map((m) => ({ month: m.month, delay: m.delayMean, n: m.n })),
+    });
+  }
+  const px = bt.pmxt;
+  if (px && px.pairN > 0) {
+    out.push({
+      id: "pmxt",
+      name: "Maker 双边",
+      family: "套利",
+      href: "pmxt",
+      n: px.pairN,
+      nLabel: "对",
+      same: px.makerSameMean,
+      delay: px.makerDelayMean,
+      survive: px.makerSurvive,
+      delayLabel: "60 秒后",
+      verdict: "thin",
+      note: px.reason.slice(0, 72),
+      months: px.sampleHour
+        ? [{ month: px.sampleHour.slice(0, 7), delay: px.makerDelayMean, n: px.pairN }]
+        : [],
+    });
+  }
+  return out;
+}
+
+export const VERDICT_LABEL: Record<VizVerdict, string> = {
+  falsified: "证伪",
+  watch: "观察",
+  thin: "样本不足",
+};
+
+export const VERDICT_TONE: Record<VizVerdict, string> = {
+  falsified: "text-danger",
+  watch: "text-warn",
+  thin: "text-muted",
+};

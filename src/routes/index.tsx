@@ -10,20 +10,22 @@ import {
 } from "recharts";
 import { getDashboard } from "@/lib/server/orbit";
 import { getPaperBook } from "@/lib/server/paper";
+import { getBacktestBoard } from "@/lib/server/backtest";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
+import { BacktestOverview } from "@/components/bt-overview";
 import { CATEGORY_LABEL, FAMILY_LABEL, STATUS_LABEL, STATUS_TONE } from "@/lib/labels";
 
 export const Route = createFileRoute("/")({
   loader: async () => {
-    const [dash, paper] = await Promise.all([getDashboard(), getPaperBook()]);
-    return { ...dash, paper };
+    const [dash, paper, bt] = await Promise.all([getDashboard(), getPaperBook(), getBacktestBoard()]);
+    return { ...dash, paper, bt };
   },
   component: Home,
 });
 
 function Home() {
-  const { strategies, events, byCategory, byStatus, byFamily, paper, harvest } =
+  const { strategies, events, byCategory, byStatus, byFamily, paper, harvest, bt } =
     Route.useLoaderData();
 
   const queued = strategies.filter((s) => s.status === "queued_backtest").length;
@@ -51,10 +53,12 @@ function Home() {
             套利台：活盘扫描 + 回测带采集 →
           </Link>
           <Link to="/quant" className="text-sm text-accent hover:opacity-80">
-            评测：1 分钟中间价 · YES+NO 互补 →
+            评测：全部回测总览 →
           </Link>
         </p>
       </header>
+
+      <BacktestOverview board={bt} mode="page" />
 
       <section className="grid grid-cols-2 gap-3 md:grid-cols-4">
         <Kpi label="策略总数" value={strategies.length} />
