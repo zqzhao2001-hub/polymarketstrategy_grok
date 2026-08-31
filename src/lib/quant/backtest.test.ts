@@ -1,14 +1,19 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  emptyMonths,
   extractTrades,
+  focusHarvestMonths,
   groupByMonth,
   isImpliedQ,
   kLabel,
+  monthSpan,
   pickRobustK,
+  prevMonthKey,
   runFavoriteLongshot,
   simulate,
   timeSplit,
+  utcMonthEndIso,
   walkForwardMonthly,
   type BtSeries,
   type KRow,
@@ -249,6 +254,39 @@ describe("monthly walk-forward", () => {
     assert.equal(walk.months[0].traded, false);
     assert.equal(walk.tradedMonths, 0);
     assert.equal(walk.usable, false);
+  });
+
+  it("fills calendar holes between first and last month", () => {
+    const tape = [
+      ...Array.from({ length: 12 }, (_, i) =>
+        series({ id: `j${i}`, t: jan + i * 3600, p: 0.1, y: 0 }),
+      ),
+      ...Array.from({ length: 8 }, (_, i) =>
+        series({ id: `a${i}`, t: apr + i * 3600, p: 0.1, y: 0 }),
+      ),
+    ];
+    const walk = walkForwardMonthly(extractTrades(tape));
+    assert.deepEqual(
+      walk.months.map((m) => m.month),
+      ["2024-01", "2024-02", "2024-03", "2024-04"],
+    );
+    const febRow = walk.months.find((m) => m.month === "2024-02");
+    assert.ok(febRow);
+    assert.equal(febRow.n, 0);
+    assert.equal(febRow.traded, false);
+    assert.deepEqual(monthSpan("2024-01", "2024-04"), ["2024-01", "2024-02", "2024-03", "2024-04"]);
+  });
+
+  it("names hole months and pulls the previous month for harvest", () => {
+    const trades = extractTrades([
+      series({ id: "a", t: jan, p: 0.1, y: 0 }),
+      series({ id: "b", t: apr, p: 0.1, y: 0 }),
+    ]);
+    assert.deepEqual(emptyMonths(trades), ["2024-02", "2024-03"]);
+    assert.equal(prevMonthKey("2024-03"), "2024-02");
+    assert.equal(prevMonthKey("2024-01"), "2023-12");
+    assert.equal(utcMonthEndIso("2024-02"), "2024-02-29T23:59:59Z");
+    assert.deepEqual(focusHarvestMonths(["2024-03", "2024-04"]), ["2024-02", "2024-03", "2024-04"]);
   });
 
   it("path-best k is not automatically the robust k", () => {

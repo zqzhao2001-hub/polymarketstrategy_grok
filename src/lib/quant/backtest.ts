@@ -326,6 +326,60 @@ export function groupByMonth(trades: BtTrade[]): Map<string, BtTrade[]> {
   return map;
 }
 
+/** Inclusive UTC calendar months from start through end. No holes. */
+export function monthSpan(start: string, end: string): string[] {
+  const parse = (s: string) => {
+    const [y, m] = s.split("-").map(Number);
+    return { y, m };
+  };
+  const a = parse(start);
+  const b = parse(end);
+  if (!a.y || !a.m || !b.y || !b.m) return [];
+  const out: string[] = [];
+  let y = a.y;
+  let m = a.m;
+  while (y < b.y || (y === b.y && m <= b.m)) {
+    out.push(`${y}-${String(m).padStart(2, "0")}`);
+    m += 1;
+    if (m > 12) {
+      m = 1;
+      y += 1;
+    }
+  }
+  return out;
+}
+
+export function prevMonthKey(ym: string): string {
+  const [y, m] = ym.split("-").map(Number);
+  const d = new Date(Date.UTC(y, m - 2, 1));
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+}
+
+/** Last instant of a UTC calendar month, for Gamma start_date_max. */
+export function utcMonthEndIso(ym: string): string {
+  const [y, m] = ym.split("-").map(Number);
+  const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  return `${ym}-${String(last).padStart(2, "0")}T23:59:59Z`;
+}
+
+/** Calendar months in [first, last] that have zero trades. */
+export function emptyMonths(trades: BtTrade[]): string[] {
+  const grouped = groupByMonth(trades);
+  const keys = [...grouped.keys()].sort();
+  if (!keys.length) return [];
+  return monthSpan(keys[0], keys[keys.length - 1]).filter((m) => !(grouped.get(m)?.length));
+}
+
+/** Hole month plus the previous month (14-day entry window can spill). */
+export function focusHarvestMonths(holes: string[]): string[] {
+  const set = new Set<string>();
+  for (const m of holes) {
+    set.add(m);
+    set.add(prevMonthKey(m));
+  }
+  return [...set].sort();
+}
+
 export function walkForwardMonthly(
   trades: BtTrade[],
   opts?: { kGrid?: readonly number[]; bankroll0?: number },
@@ -333,7 +387,8 @@ export function walkForwardMonthly(
   const kGrid = [...(opts?.kGrid ?? K_GRID)];
   const bankroll0 = opts?.bankroll0 ?? BANKROLL0;
   const grouped = groupByMonth(trades);
-  const months = [...grouped.keys()].sort();
+  const keys = [...grouped.keys()].sort();
+  const months = keys.length ? monthSpan(keys[0], keys[keys.length - 1]) : [];
   const bank: number[] = kGrid.map(() => bankroll0);
   const peak: number[] = kGrid.map(() => bankroll0);
   const dd: number[] = kGrid.map(() => 0);
@@ -357,7 +412,7 @@ export function walkForwardMonthly(
     const kRet: number[] = [];
     for (let i = 0; i < kGrid.length; i++) {
       const start = bank[i];
-      if (!canTrade || start <= 1) {
+      if (!canTrade || start <= 1 || current.length === 0) {
         kRet.push(0);
         continue;
       }
@@ -370,7 +425,7 @@ export function walkForwardMonthly(
       nTradedK[i] += 1;
       if (ret < worst[i].v) worst[i] = { v: ret, key: month };
     }
-    if (canTrade) afterFirst.push(...current);
+    if (canTrade && current.length) afterFirst.push(...current);
     monthRows.push({
       month,
       n: current.length,
@@ -380,7 +435,7 @@ export function walkForwardMonthly(
       longshotN: current.filter((t) => t.bin === "longshot").length,
       favoriteN: current.filter((t) => t.bin === "favorite").length,
       priorN: prior.length,
-      traded: canTrade,
+      traded: canTrade && current.length > 0,
       qNo: q.longshot,
       qYes: q.favorite,
       kRet,
@@ -526,6 +581,7 @@ export function runFavoriteLongshot(
         "每市场一笔",
         "中间价 + taker 费",
         "按入场自然月滚动，当月 q 只用此前月份",
+        "日历月连续；空月按开盘日补采集，补不上才记 0 笔",
         "k 不在当月重估",
         "70/30 切分只作对照",
       ],

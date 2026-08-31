@@ -223,8 +223,8 @@ function BacktestPanel({
         <div>
           <h2 className="text-lg font-semibold tracking-tight">热门长尾反转 · 按月回测</h2>
           <p className="mt-1 max-w-2xl text-sm leading-relaxed text-muted">
-            先验锁死 20¢/80¢。按入场自然月滚动：当月的 q 只用此前月份，k 不在当月重估。
-            稳健 k 看最差月份，不是整段路径最高。
+            先验锁死 20¢/80¢。按入场自然月滚动，首月到末月连续。
+            空月按开盘日补采集，补不上才记 0 笔。当月 q 只用此前月份。稳健 k 看最差有成交月。
           </p>
         </div>
         <Button onClick={() => void run()} disabled={busy}>
@@ -280,9 +280,9 @@ function ReportView({ report, notes }: { report: BacktestReport; notes: string }
           hint="整段收益最高，勿用"
         />
         <Kpi
-          label="滚动月份"
-          value={`${walk?.tradedMonths ?? 0}`}
-          hint={`有成交 ${report.tradeN} · 覆盖 ${(walk?.months ?? []).length} 月`}
+          label="日历月"
+          value={`${walk?.months.length ?? 0}`}
+          hint={`有成交 ${walk?.tradedMonths ?? 0} · 空月 ${(walk?.months ?? []).filter((m) => m.n === 0).length}`}
         />
         <Kpi
           label="滚动等权"
@@ -304,10 +304,10 @@ function ReportView({ report, notes }: { report: BacktestReport; notes: string }
       <div className="grid gap-4 lg:grid-cols-2">
         <Card>
           <h3 className="text-sm font-medium">每月等权盈亏</h3>
-          <p className="mt-1 text-xs text-subtle">和仓位无关。首月只展示、不计入滚动 k。</p>
+          <p className="mt-1 text-xs text-subtle">首月到末月连续。空月先补采集，补不上才是 0。</p>
           <div className="mt-3 h-56">
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={monthChart} barSize={18}>
+              <BarChart data={monthChart} barSize={8}>
                 <CartesianGrid stroke="#243040" vertical={false} />
                 <XAxis dataKey="month" tick={{ fill: "#8b97a6", fontSize: 11 }} axisLine={false} tickLine={false} />
                 <YAxis
@@ -369,18 +369,20 @@ function ReportView({ report, notes }: { report: BacktestReport; notes: string }
                 <td className="px-3 py-2 font-mono tabular-nums">{m.month}</td>
                 <td className="px-3 py-2 font-mono tabular-nums">{m.n}</td>
                 <td className="px-3 py-2 font-mono tabular-nums">
-                  {((m.hitRate ?? 0) * 100).toFixed(0)}%
+                  {m.n === 0 ? "—" : `${((m.hitRate ?? 0) * 100).toFixed(0)}%`}
                 </td>
-                <td className={`px-3 py-2 font-mono tabular-nums ${m.unitMean < 0 ? "text-danger" : "text-ok"}`}>
-                  {cents(m.unitMean)}
+                <td className={`px-3 py-2 font-mono tabular-nums ${m.n === 0 ? "text-subtle" : m.unitMean < 0 ? "text-danger" : "text-ok"}`}>
+                  {m.n === 0 ? "—" : cents(m.unitMean)}
                 </td>
-                <td className="px-3 py-2 text-subtle">{m.traded ? `前 ${m.priorN} 笔` : "首月/不足"}</td>
+                <td className="px-3 py-2 text-subtle">
+                  {m.n === 0 ? "无成交" : m.traded ? `前 ${m.priorN} 笔` : "先验不足"}
+                </td>
                 {m.kRet.map((v, i) => (
                   <td
                     key={kLabels[i]}
                     className={`px-3 py-2 font-mono tabular-nums ${!m.traded ? "text-subtle" : v < 0 ? "text-danger" : ""}`}
                   >
-                    {m.traded ? pct(v) : "—"}
+                    {m.n === 0 ? "0" : m.traded ? pct(v) : "—"}
                   </td>
                 ))}
               </tr>

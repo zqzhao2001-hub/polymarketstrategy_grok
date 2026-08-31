@@ -3,8 +3,14 @@ import { getSql } from "@/lib/db";
 import {
   FIDELITY_MIN,
   HISTORY_WINDOW_SEC,
+  emptyMonths,
+  extractTrades,
+  focusHarvestMonths,
   kLabel,
+  monthKey,
+  monthSpan,
   runFavoriteLongshot,
+  utcMonthEndIso,
   type BacktestReport,
   type BtSeries,
   type PricePoint,
@@ -91,31 +97,43 @@ type GammaMarket = {
   endDate?: string;
 };
 
-async function loadClosedMarkets(): Promise<GammaMarket[]> {
-  const urls = [
-    ...[0, 50, 150, 300, 500, 800].map(
-      (offset) =>
-        `https://gamma-api.polymarket.com/markets?closed=true&limit=50&offset=${offset}&order=volumeNum&ascending=false`,
-    ),
-    ...[0, 100, 250, 400].map(
-      (offset) =>
-        `https://gamma-api.polymarket.com/markets?closed=true&limit=50&offset=${offset}&order=endDate&ascending=true`,
-    ),
-    ...[0, 50, 150].map(
-      (offset) =>
-        `https://gamma-api.polymarket.com/markets?closed=true&limit=50&offset=${offset}&order=endDate&ascending=false`,
-    ),
-  ];
-  const pages = await Promise.allSettled(urls.map((u) => fetchJson(u)));
+async function fetchMarketPages(urls: string[]): Promise<GammaMarket[]> {
   const byId = new Map<string, GammaMarket>();
-  for (const p of pages) {
-    if (p.status !== "fulfilled" || !Array.isArray(p.value)) continue;
-    for (const row of p.value as GammaMarket[]) {
-      const cid = String(row.conditionId ?? "");
-      if (cid && !byId.has(cid)) byId.set(cid, row);
+  const chunk = 6;
+  for (let i = 0; i < urls.length; i += chunk) {
+    const pages = await Promise.allSettled(urls.slice(i, i + chunk).map((u) => fetchJson(u)));
+    for (const p of pages) {
+      if (p.status !== "fulfilled" || !Array.isArray(p.value)) continue;
+      for (const row of p.value as GammaMarket[]) {
+        const cid = String(row.conditionId ?? "");
+        if (cid && !byId.has(cid)) byId.set(cid, row);
+      }
     }
   }
   return [...byId.values()];
+}
+
+/** Closed markets paged by listing month. Extra offsets on hole months. */
+export function gammaClosedMonthUrls(months: string[], extra: boolean): string[] {
+  const urls: string[] = [];
+  const offsets = extra ? [0, 50, 100, 150] : [0, 50];
+  for (const ym of months) {
+    const min = `${ym}-01T00:00:00Z`;
+    const max = utcMonthEndIso(ym);
+    for (const offset of offsets) {
+      urls.push(
+        `https://gamma-api.polymarket.com/markets?closed=true&limit=50&offset=${offset}&order=volumeNum&ascending=false&start_date_min=${min}&start_date_max=${max}`,
+      );
+    }
+  }
+  return urls;
+}
+
+async function loadClosedMarkets(focus: string[]): Promise<GammaMarket[]> {
+  const now = monthKey(Math.floor(Date.now() / 1000));
+  const all = monthSpan("2023-09", now);
+  const months = focus.length ? focus : all;
+  return fetchMarketPages(gammaClosedMonthUrls(months, focus.length > 0));
 }
 
 async function loadHistory(token: string, startTs: number, endTs: number): Promise<PricePoint[]> {
@@ -131,11 +149,14 @@ async function loadHistory(token: string, startTs: number, endTs: number): Promi
   }
 }
 
-async function harvestResolved(): Promise<number> {
+async function harvestResolved(): Promise<{ added: number; focus: string[] }> {
   const sql = await getSql();
-  const existing = await sql<{ token_id: string }>`select token_id from bt_series`;
-  const have = new Set(existing.map((r) => r.token_id));
-  const markets = await loadClosedMarkets();
+  const existing = await loadSeries();
+  const have = new Set(existing.map((r) => r.tokenId));
+  const holes = emptyMonths(extractTrades(existing));
+  const focus = holes.length ? focusHarvestMonths(holes) : [];
+  const focusSet = new Set(focus);
+  const markets = await loadClosedMarkets(focus);
   const jobs: Array<{
     token: string;
     conditionId: string;
@@ -160,7 +181,8 @@ async function harvestResolved(): Promise<number> {
     const closed = parseTs(m.closedTime) ?? parseTs(m.endDate);
     if (!created || !closed || closed - created < 3 * 86400) continue;
     const volume = Number(m.volumeNum ?? m.volume ?? 0) || 0;
-    if (volume < 8_000) continue;
+    const floor = focusSet.has(monthKey(created)) ? 800 : 3_000;
+    if (volume < floor) continue;
     jobs.push({
       token: tokens[0],
       conditionId: String(m.conditionId ?? ""),
@@ -173,9 +195,27 @@ async function harvestResolved(): Promise<number> {
     });
   }
 
-  const cap = jobs.slice(0, 180);
+  jobs.sort((a, b) => {
+    const fa = focusSet.has(monthKey(a.created)) ? 0 : 1;
+    const fb = focusSet.has(monthKey(b.created)) ? 0 : 1;
+    if (fa !== fb) return fa - fb;
+    return b.volume - a.volume;
+  });
+
+  const quota = (mk: string) => (focusSet.size && focusSet.has(mk) ? 50 : 10);
+  const taken = new Map<string, number>();
+  const cap: typeof jobs = [];
+  for (const job of jobs) {
+    const mk = monthKey(job.created);
+    const n = taken.get(mk) ?? 0;
+    if (n >= quota(mk)) continue;
+    taken.set(mk, n + 1);
+    cap.push(job);
+    if (cap.length >= 240) break;
+  }
+
   let inserted = 0;
-  const chunk = 8;
+  const chunk = 12;
   for (let i = 0; i < cap.length; i += chunk) {
     const slice = cap.slice(i, i + chunk);
     const parts = await Promise.allSettled(
@@ -201,7 +241,7 @@ async function harvestResolved(): Promise<number> {
       inserted += 1;
     }
   }
-  return inserted;
+  return { added: inserted, focus };
 }
 
 async function loadSeries(): Promise<BtSeries[]> {
@@ -309,10 +349,13 @@ async function readBoard(): Promise<BacktestBoard> {
 }
 
 async function runNow(): Promise<BacktestBoard> {
-  const added = await harvestResolved();
+  const { added, focus } = await harvestResolved();
   const series = await loadSeries();
   const report = runFavoriteLongshot(series);
-  const notes = `新采集 ${added} 条已结算序列，库存 ${series.length}。按入场自然月滚动。12h K 线，首 14 天窗口。`;
+  const still = emptyMonths(extractTrades(series));
+  const focusNote = focus.length ? `空月优先 ${focus.join("、")}` : "按月铺开";
+  const holeNote = still.length ? `仍空 ${still.join("、")}` : "中间无空月";
+  const notes = `新采集 ${added} 条已结算序列，库存 ${series.length}。${focusNote}。${holeNote}。12h K 线，首 14 天窗口。`;
   await persistRun(report, notes);
   return readBoard();
 }
