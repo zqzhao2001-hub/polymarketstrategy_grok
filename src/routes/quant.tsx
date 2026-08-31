@@ -25,7 +25,7 @@ import { evaluateQuote, FEE_RATE, peakFeePerShare } from "@/lib/quant/engine";
 import { kLabel, type BacktestReport } from "@/lib/quant/backtest";
 import { KERNEL_CODE } from "@/lib/quant/kernels";
 import { CATEGORY_LABEL, FAMILY_LABEL } from "@/lib/labels";
-import { getBacktestBoard, runComplementBt, runFavoriteLongshotBt, runFocusBt, runNegRiskBt, runNowcastBt } from "@/lib/server/backtest";
+import { getBacktestBoard, runComplementBt, runDataFillBt, runFavoriteLongshotBt, runFocusBt, runNegRiskBt, runNowcastBt } from "@/lib/server/backtest";
 import { listQuantBoard } from "@/lib/server/quant";
 import type { ComplementReport } from "@/lib/quant/complement";
 import type { NowcastReport } from "@/lib/quant/weather-bt";
@@ -576,6 +576,20 @@ function WeatherPanel({
     }
   }
 
+  async function fill() {
+    setBusy(true);
+    setErr("");
+    try {
+      const board = await runDataFillBt();
+      if (board?.error) setErr(board.error);
+      await router.invalidate();
+    } catch {
+      setErr("补数据失败，请再试一次。");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const cityChart = (report?.cities ?? []).map((c) => ({
     城市: c.city,
     同分钟: Number((c.sameMean * 100).toFixed(2)),
@@ -607,9 +621,14 @@ function WeatherPanel({
             夏季边不能直接当全年，冬春要单独看。
           </p>
         </div>
-        <Button onClick={() => void run()} disabled={busy}>
-          {busy ? "采集并回测中…" : "采天气并回测 nowcast"}
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <Button onClick={() => void run()} disabled={busy}>
+            {busy ? "采集并回测中…" : "采天气并回测 nowcast"}
+          </Button>
+          <Button variant="ghost" onClick={() => void fill()} disabled={busy}>
+            补昨日最高温
+          </Button>
+        </div>
       </div>
       {err ? <p className="text-sm text-danger">{err}</p> : null}
 
@@ -623,7 +642,7 @@ function WeatherPanel({
       ) : (
         <div className="min-w-0 space-y-4">
           <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-            <Kpi label="天气序列" value={`${report.tapeN}/${report.seriesN}`} hint="1 分钟尾档" />
+            <Kpi label="天气序列" value={`${report.tapeN}/${report.seriesN}`} hint={`昨日最高 ${report.persistN ?? 0}`} />
             <Kpi
               label="同分钟等权"
               value={cents(report.sameMean)}

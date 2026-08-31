@@ -47,9 +47,9 @@ export const LAB_QUEUE: LabRow[] = [
     id: "weather-ladder",
     name: "天气阶梯",
     family: "天气",
-    status: "blocked",
-    tape: "缺历史预报",
-    note: "不能用当日观测当预报（前瞻）。要 GFS/ECMWF 当时的预报。",
+    status: "next",
+    tape: "1 分钟 + 昨日站最高",
+    note: "GFS 归档目前限流。先用结算站昨日最高当预报，不是当日观测。",
   },
   {
     id: "weather-ensemble",
@@ -80,8 +80,8 @@ export const LAB_QUEUE: LabRow[] = [
     name: "Kalshi 跨所",
     family: "跨所",
     status: "blocked",
-    tape: "缺 Kalshi 盘口",
-    note: "事件匹配经常对错。没有对面带就不能报边。",
+    tape: "Kalshi 成交可拉，1 分钟 K 线未通",
+    note: "KXHIGHNY 与 NYC 日高同事件。成交打印通，candlestick 还 400。",
   },
   {
     id: "sports-devig",

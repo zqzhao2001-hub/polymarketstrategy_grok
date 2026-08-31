@@ -48,6 +48,7 @@ export type BtSeries = {
   wxDate?: string;
   wxTz?: string;
   wxObs?: PricePoint[];
+  wxPersistF?: number;
 };
 
 export type BtTrade = {

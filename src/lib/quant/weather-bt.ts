@@ -84,6 +84,7 @@ export type NowcastReport = {
   };
   seriesN: number;
   tapeN: number;
+  persistN: number;
   tradeN: number;
   lockN: number;
   deadN: number;
@@ -366,6 +367,7 @@ export function runNowcast(series: BtSeries[]): NowcastReport {
   const skipped: Record<string, number> = {};
   const weather = series.filter((s) => s.category === "weather");
   const tape = weather.filter((s) => isMinuteBars(s.points, s.barSec));
+  const persistN = weather.filter((s) => Number.isFinite(s.wxPersistF)).length;
   const trades = extractNowcast(weather, skipped);
   const delayUnits = trades.map((t) => t.delayUnit).filter((x): x is number => x != null);
   const sameMean = meanOf(trades.map((t) => t.unitPnl));
@@ -493,6 +495,7 @@ export function runNowcast(series: BtSeries[]): NowcastReport {
     },
     seriesN: weather.length,
     tapeN: tape.length,
+    persistN,
     tradeN: trades.length,
     lockN,
     deadN,
