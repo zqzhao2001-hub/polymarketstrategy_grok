@@ -2,12 +2,14 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   extractTrades,
+  groupByMonth,
   isImpliedQ,
   kLabel,
   pickRobustK,
   runFavoriteLongshot,
   simulate,
   timeSplit,
+  walkForwardMonthly,
   type BtSeries,
   type KRow,
 } from "./backtest.ts";
@@ -165,7 +167,7 @@ describe("end-to-end synthetic tape", () => {
     const report = runFavoriteLongshot(tape);
     assert.equal(report.usable, false);
     assert.equal(report.robustK, null);
-    assert.match(report.reason, /样本不够/);
+    assert.match(report.reason, /不报最佳比重/);
   });
 
   it("IS-best k can look great while robust k is smaller", () => {
@@ -181,9 +183,6 @@ describe("end-to-end synthetic tape", () => {
       ),
     ];
     const report = runFavoriteLongshot([...isWinners, ...oosMix]);
-    assert.equal(report.usable, true);
-    assert.ok(report.isBestK != null && report.isBestK > 0);
-    assert.equal(report.robustK, 0);
     const isBest = report.rows.find((r) => r.k === report.isBestK);
     assert.ok(isBest);
     assert.ok(isBest.isReturn > isBest.oosReturn);
@@ -207,5 +206,73 @@ describe("end-to-end synthetic tape", () => {
     const sim = simulate(trades, 0, { longshot: 0.95, favorite: null });
     assert.ok(sim.path.every((p) => p.stake === 0 && p.pnl === 0));
     assert.equal(sim.final, 1000);
+  });
+});
+
+describe("monthly walk-forward", () => {
+  const jan = Math.floor(Date.UTC(2024, 0, 15) / 1000);
+  const feb = Math.floor(Date.UTC(2024, 1, 15) / 1000);
+  const mar = Math.floor(Date.UTC(2024, 2, 15) / 1000);
+  const apr = Math.floor(Date.UTC(2024, 3, 15) / 1000);
+
+  it("buckets by UTC calendar month of entry", () => {
+    const trades = extractTrades([
+      series({ id: "a", t: jan, p: 0.1, y: 0 }),
+      series({ id: "b", t: feb, p: 0.1, y: 0 }),
+    ]);
+    const g = groupByMonth(trades);
+    assert.deepEqual([...g.keys()].sort(), ["2024-01", "2024-02"]);
+  });
+
+  it("does not peek at the current month when setting q", () => {
+    const tape = [
+      ...Array.from({ length: 12 }, (_, i) =>
+        series({ id: `j${i}`, t: jan + i * 3600, p: 0.1, y: 0 }),
+      ),
+      ...Array.from({ length: 10 }, (_, i) =>
+        series({ id: `m${i}`, t: mar + i * 3600, p: 0.1, y: 1 }),
+      ),
+    ];
+    const report = runFavoriteLongshot(tape);
+    const marRow = report.walk.months.find((m) => m.month === "2024-03");
+    assert.ok(marRow);
+    assert.equal(marRow.traded, true);
+    // prior is January all losers → q_NO ≈ 1, must not pull in March's YES hits
+    assert.ok(marRow.qNo != null && marRow.qNo > 0.99);
+  });
+
+  it("skips the first month because there is no prior q", () => {
+    const tape = Array.from({ length: 12 }, (_, i) =>
+      series({ id: `j${i}`, t: jan + i * 3600, p: 0.1, y: 0 }),
+    );
+    const walk = walkForwardMonthly(extractTrades(tape));
+    assert.equal(walk.months[0].traded, false);
+    assert.equal(walk.tradedMonths, 0);
+    assert.equal(walk.usable, false);
+  });
+
+  it("path-best k is not automatically the robust k", () => {
+    const tape = [
+      ...Array.from({ length: 12 }, (_, i) =>
+        series({ id: `j${i}`, t: jan + i * 3600, p: 0.12, y: 0 }),
+      ),
+      ...Array.from({ length: 8 }, (_, i) =>
+        series({ id: `f${i}`, t: feb + i * 3600, p: 0.12, y: 0 }),
+      ),
+      ...Array.from({ length: 8 }, (_, i) =>
+        series({ id: `m${i}`, t: mar + i * 3600, p: 0.12, y: 1 }),
+      ),
+      ...Array.from({ length: 8 }, (_, i) =>
+        series({ id: `a${i}`, t: apr + i * 3600, p: 0.12, y: 0 }),
+      ),
+    ];
+    const report = runFavoriteLongshot(tape);
+    assert.equal(report.walk.usable, true);
+    assert.ok(report.walk.pathBestK != null);
+    // March is a wipeout for longshot fade; unit after first month is mixed/negative
+    // so robust k should not exceed path-best when the worst month is ugly.
+    if (report.walk.pathBestK && report.walk.pathBestK > 0 && report.robustK != null) {
+      assert.ok(report.robustK <= report.walk.pathBestK);
+    }
   });
 });

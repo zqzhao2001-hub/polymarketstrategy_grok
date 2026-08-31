@@ -92,14 +92,21 @@ type GammaMarket = {
 };
 
 async function loadClosedMarkets(): Promise<GammaMarket[]> {
-  const offsets = [0, 150, 400, 700];
-  const pages = await Promise.allSettled(
-    offsets.map((offset) =>
-      fetchJson(
-        `https://gamma-api.polymarket.com/markets?closed=true&limit=40&offset=${offset}&order=volumeNum&ascending=false`,
-      ),
+  const urls = [
+    ...[0, 50, 150, 300, 500, 800].map(
+      (offset) =>
+        `https://gamma-api.polymarket.com/markets?closed=true&limit=50&offset=${offset}&order=volumeNum&ascending=false`,
     ),
-  );
+    ...[0, 100, 250, 400].map(
+      (offset) =>
+        `https://gamma-api.polymarket.com/markets?closed=true&limit=50&offset=${offset}&order=endDate&ascending=true`,
+    ),
+    ...[0, 50, 150].map(
+      (offset) =>
+        `https://gamma-api.polymarket.com/markets?closed=true&limit=50&offset=${offset}&order=endDate&ascending=false`,
+    ),
+  ];
+  const pages = await Promise.allSettled(urls.map((u) => fetchJson(u)));
   const byId = new Map<string, GammaMarket>();
   for (const p of pages) {
     if (p.status !== "fulfilled" || !Array.isArray(p.value)) continue;
@@ -153,6 +160,7 @@ async function harvestResolved(): Promise<number> {
     const closed = parseTs(m.closedTime) ?? parseTs(m.endDate);
     if (!created || !closed || closed - created < 3 * 86400) continue;
     const volume = Number(m.volumeNum ?? m.volume ?? 0) || 0;
+    if (volume < 8_000) continue;
     jobs.push({
       token: tokens[0],
       conditionId: String(m.conditionId ?? ""),
@@ -165,7 +173,7 @@ async function harvestResolved(): Promise<number> {
     });
   }
 
-  const cap = jobs.slice(0, 120);
+  const cap = jobs.slice(0, 180);
   let inserted = 0;
   const chunk = 8;
   for (let i = 0; i < cap.length; i += chunk) {
@@ -251,7 +259,7 @@ async function persistRun(report: BacktestReport, notes: string): Promise<number
     returning id
   `;
   const summary = report.usable
-    ? `稳健 k=${report.robustK == null ? "n/a" : kLabel(report.robustK)}；样本内 ${report.isN} / 样本外 ${report.oosN}；等权样本外 ${(report.unit.oosMean * 100).toFixed(1)}¢。${report.reason}`
+    ? `滚动稳健 k=${report.robustK == null ? "n/a" : kLabel(report.robustK)}；月份 ${report.walk.tradedMonths}；滚动等权 ${(report.walk.unitAfterFirst * 100).toFixed(1)}¢。${report.reason}`
     : report.reason;
   await sql`
     update strategies
@@ -284,6 +292,11 @@ async function readBoard(): Promise<BacktestBoard> {
     limit 1
   `;
   const run = runs[0] ?? null;
+  const series = await loadSeries().catch(() => [] as BtSeries[]);
+  if (series.length) {
+    const report = runFavoriteLongshot(series);
+    return { run, report };
+  }
   if (!run) return { run: null, report: null };
   const raw = await sql<{ report_json: string }>`select report_json from bt_runs where id = ${run.id}`;
   let report: BacktestReport | null = null;
@@ -299,7 +312,7 @@ async function runNow(): Promise<BacktestBoard> {
   const added = await harvestResolved();
   const series = await loadSeries();
   const report = runFavoriteLongshot(series);
-  const notes = `新采集 ${added} 条已结算序列，库存 ${series.length}。12h K 线，首 14 天窗口。`;
+  const notes = `新采集 ${added} 条已结算序列，库存 ${series.length}。按入场自然月滚动。12h K 线，首 14 天窗口。`;
   await persistRun(report, notes);
   return readBoard();
 }

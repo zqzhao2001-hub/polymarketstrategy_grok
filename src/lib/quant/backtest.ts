@@ -5,10 +5,11 @@
  *   longshot: first mid ≤ 0.20 in the first 14 days → buy NO
  *   favorite: first mid ≥ 0.80 in the first 14 days → buy YES
  *   one trade per market, mid + official taker fee, hold to resolution
- *   IS = earliest 70% of trades by entry time; q estimated on IS only
+ *   monthly walk-forward: month t uses q from months < t only
+ *   70/30 time split is a diagnostic, not the conclusion
  *
  * Swept: Kelly multiplier k ∈ {1/8, 1/4, 1/2, 1, 2}
- * Robust k = argmax min(IS return, OOS return), not argmax IS.
+ * Robust k = argmax of the worst walk-forward month, not argmax path total.
  */
 import { feeRateOf, kellyBuyYesAfterFee, takerCostPerShare } from "./engine.ts";
 
@@ -21,6 +22,7 @@ export const IS_FRAC = 0.7;
 export const MIN_IS = 12;
 export const MIN_OOS = 8;
 export const MIN_BIN = 8;
+export const MIN_MONTHS = 3;
 export const HISTORY_WINDOW_SEC = 14 * 86400;
 export const FIDELITY_MIN = 720;
 
@@ -87,6 +89,44 @@ export type BinStat = {
   meanUnit: number;
 };
 
+export type MonthRow = {
+  month: string;
+  n: number;
+  hits: number;
+  hitRate: number;
+  unitMean: number;
+  longshotN: number;
+  favoriteN: number;
+  priorN: number;
+  traded: boolean;
+  qNo: number | null;
+  qYes: number | null;
+  kRet: number[];
+};
+
+export type WalkKRow = {
+  k: number;
+  label: string;
+  totalReturn: number;
+  worstMonth: number;
+  worstMonthKey: string;
+  nTraded: number;
+  final: number;
+  dd: number;
+};
+
+export type WalkReport = {
+  months: MonthRow[];
+  kRows: WalkKRow[];
+  robustK: number | null;
+  pathBestK: number | null;
+  equity: Array<{ month: string; bankroll: number }>;
+  usable: boolean;
+  reason: string;
+  tradedMonths: number;
+  unitAfterFirst: number;
+};
+
 export type BacktestReport = {
   protocol: {
     strategy: "favorite-longshot";
@@ -117,7 +157,15 @@ export type BacktestReport = {
   reason: string;
   equity: Array<{ t: number; bankroll: number; split: SplitKind }>;
   trades: Array<BtTrade & { split: SplitKind }>;
+  walk: WalkReport;
 };
+
+export function monthKey(ts: number): string {
+  const d = new Date(ts * 1000);
+  const y = d.getUTCFullYear();
+  const m = String(d.getUTCMonth() + 1).padStart(2, "0");
+  return `${y}-${m}`;
+}
 
 export function extractTrades(series: BtSeries[], skipped?: Record<string, number>): BtTrade[] {
   const skip = skipped ?? {};
@@ -253,7 +301,7 @@ export function simulate(
       bankrollAfter: B,
     });
   }
-  return { final: B, ret: B / bankroll0 - 1, dd, n: trades.length, path };
+  return { final: B, ret: bankroll0 > 0 ? B / bankroll0 - 1 : 0, dd, n: trades.length, path };
 }
 
 export function pickRobustK(rows: KRow[]): number | null {
@@ -265,6 +313,138 @@ export function pickRobustK(rows: KRow[]): number | null {
   if (!best) return null;
   if (best.minReturn < 0) return 0;
   return best.k;
+}
+
+export function groupByMonth(trades: BtTrade[]): Map<string, BtTrade[]> {
+  const map = new Map<string, BtTrade[]>();
+  for (const tr of trades) {
+    const key = monthKey(tr.t);
+    const list = map.get(key);
+    if (list) list.push(tr);
+    else map.set(key, [tr]);
+  }
+  return map;
+}
+
+export function walkForwardMonthly(
+  trades: BtTrade[],
+  opts?: { kGrid?: readonly number[]; bankroll0?: number },
+): WalkReport {
+  const kGrid = [...(opts?.kGrid ?? K_GRID)];
+  const bankroll0 = opts?.bankroll0 ?? BANKROLL0;
+  const grouped = groupByMonth(trades);
+  const months = [...grouped.keys()].sort();
+  const bank: number[] = kGrid.map(() => bankroll0);
+  const peak: number[] = kGrid.map(() => bankroll0);
+  const dd: number[] = kGrid.map(() => 0);
+  const worst: Array<{ v: number; key: string }> = kGrid.map(() => ({
+    v: Number.POSITIVE_INFINITY,
+    key: "",
+  }));
+  const nTradedK: number[] = kGrid.map(() => 0);
+  const monthRows: MonthRow[] = [];
+  const equity: Array<{ month: string; bankroll: number }> = [];
+
+  let prior: BtTrade[] = [];
+  const afterFirst: BtTrade[] = [];
+
+  for (const month of months) {
+    const current = grouped.get(month) ?? [];
+    const q = isImpliedQ(prior);
+    const canTrade = prior.length >= MIN_IS && (q.longshot != null || q.favorite != null);
+    const hits = current.reduce((a, t) => a + (t.bin === "longshot" ? 1 - t.y : t.y), 0);
+    const unitMean = current.length ? current.reduce((a, t) => a + t.unitPnl, 0) / current.length : 0;
+    const kRet: number[] = [];
+    for (let i = 0; i < kGrid.length; i++) {
+      const start = bank[i];
+      if (!canTrade || start <= 1) {
+        kRet.push(0);
+        continue;
+      }
+      const sim = simulate(current, kGrid[i], q, start);
+      bank[i] = sim.final;
+      peak[i] = Math.max(peak[i], bank[i]);
+      dd[i] = Math.max(dd[i], peak[i] > 0 ? (peak[i] - bank[i]) / peak[i] : 0);
+      const ret = start > 0 ? sim.final / start - 1 : 0;
+      kRet.push(ret);
+      nTradedK[i] += 1;
+      if (ret < worst[i].v) worst[i] = { v: ret, key: month };
+    }
+    if (canTrade) afterFirst.push(...current);
+    monthRows.push({
+      month,
+      n: current.length,
+      hits,
+      hitRate: current.length ? hits / current.length : 0,
+      unitMean,
+      longshotN: current.filter((t) => t.bin === "longshot").length,
+      favoriteN: current.filter((t) => t.bin === "favorite").length,
+      priorN: prior.length,
+      traded: canTrade,
+      qNo: q.longshot,
+      qYes: q.favorite,
+      kRet,
+    });
+    prior = prior.concat(current);
+  }
+
+  const kRows: WalkKRow[] = kGrid.map((k, i) => ({
+    k,
+    label: K_LABELS[i] ?? String(k),
+    totalReturn: bankroll0 > 0 ? bank[i] / bankroll0 - 1 : 0,
+    worstMonth: nTradedK[i] ? worst[i].v : 0,
+    worstMonthKey: worst[i].key,
+    nTraded: nTradedK[i],
+    final: bank[i],
+    dd: dd[i],
+  }));
+
+  const tradedMonths = monthRows.filter((m) => m.traded).length;
+  const unitAfterFirst = afterFirst.length
+    ? afterFirst.reduce((a, t) => a + t.unitPnl, 0) / afterFirst.length
+    : 0;
+  const usable = tradedMonths >= MIN_MONTHS;
+  let robustK: number | null = null;
+  let pathBestK: number | null = null;
+  let reason = "";
+  if (!usable) {
+    reason = `滚动月份不够：有先验后实际下单的月份 ${tradedMonths}（要 ≥${MIN_MONTHS}）。不报最佳比重。`;
+  } else {
+    pathBestK = kRows.reduce((a, b) => (a.totalReturn >= b.totalReturn ? a : b)).k;
+    let best = kRows[0];
+    for (const r of kRows) {
+      if (r.worstMonth > best.worstMonth || (r.worstMonth === best.worstMonth && r.totalReturn > best.totalReturn)) {
+        best = r;
+      }
+    }
+    robustK = unitAfterFirst <= 0 || best.worstMonth < 0 ? 0 : best.k;
+    reason =
+      robustK === 0
+        ? unitAfterFirst <= 0
+          ? "按月滚动后，去掉首月（无先验）的等权均值为负。边不成立，k = 0。"
+          : `最差月份 ${best.worstMonthKey} 为 ${kLabel(best.k)} 仍是负的。稳健 k = 0。`
+        : `按月滚动稳健 k = ${kLabel(robustK)}：最大化最差月份，而不是整段路径最高。`;
+  }
+
+  const shownK = robustK && robustK > 0 ? robustK : 0;
+  const shown = shownK > 0 ? kGrid.indexOf(shownK as (typeof K_GRID)[number]) : -1;
+  let walkB = bankroll0;
+  for (const row of monthRows) {
+    if (shown >= 0) walkB = walkB * (1 + (row.kRet[shown] ?? 0));
+    equity.push({ month: row.month, bankroll: Number(walkB.toFixed(4)) });
+  }
+
+  return {
+    months: monthRows,
+    kRows,
+    robustK,
+    pathBestK,
+    equity,
+    usable,
+    reason,
+    tradedMonths,
+    unitAfterFirst,
+  };
 }
 
 export function runFavoriteLongshot(
@@ -280,6 +460,7 @@ export function runFavoriteLongshot(
   const unitIs = is.length ? is.reduce((a, t) => a + t.unitPnl, 0) / is.length : 0;
   const unitOos = oos.length ? oos.reduce((a, t) => a + t.unitPnl, 0) / oos.length : 0;
   const unitAll = trades.length ? trades.reduce((a, t) => a + t.unitPnl, 0) / trades.length : 0;
+  const walk = walkForwardMonthly(trades, { kGrid, bankroll0 });
 
   const rows: KRow[] = kGrid.map((k, i) => {
     const isSim = simulate(is, k, qIs, bankroll0);
@@ -299,22 +480,18 @@ export function runFavoriteLongshot(
     };
   });
 
-  const usable = is.length >= MIN_IS && oos.length >= MIN_OOS;
-  let reason = "";
-  if (!usable) {
-    reason = `样本不够：样本内 ${is.length}（要 ≥${MIN_IS}），样本外 ${oos.length}（要 ≥${MIN_OOS}）。不报最佳比重。`;
-  } else if (qIs.longshot == null && qIs.favorite == null) {
-    reason = `两个分箱在样本内都不足 ${MIN_BIN} 笔，Kelly 为 0。`;
-  } else if (unitOos <= 0) {
-    reason = "等权每笔样本外均值为负：边不成立，比重扫出来也没有用。稳健 k = 0。";
-  }
-
-  const robustK = !usable ? null : unitOos <= 0 ? 0 : pickRobustK(rows);
+  const splitUsable = is.length >= MIN_IS && oos.length >= MIN_OOS;
+  // Conclusion comes from monthly walk-forward, not the single 70/30 cut.
+  const usable = walk.usable;
+  const robustK = walk.robustK;
   const isBestK = rows.length ? rows.reduce((a, b) => (a.isReturn >= b.isReturn ? a : b)).k : null;
   const oosBestK = rows.length ? rows.reduce((a, b) => (a.oosReturn >= b.oosReturn ? a : b)).k : null;
   const isBestRow = rows.find((r) => r.k === isBestK);
   const overfitGap =
-    isBestRow && isBestK != null && robustK != null ? isBestRow.oosReturn - (rows.find((r) => r.k === robustK)?.oosReturn ?? 0) : null;
+    isBestRow && walk.pathBestK != null
+      ? (walk.kRows.find((r) => r.k === walk.pathBestK)?.totalReturn ?? 0) -
+        (walk.kRows.find((r) => r.k === (robustK ?? 0))?.totalReturn ?? 0)
+      : null;
 
   const kUse = robustK && robustK > 0 ? robustK : 0.25;
   const isPath = simulate(is, kUse, qIs, bankroll0).path.map((p) => ({
@@ -329,12 +506,9 @@ export function runFavoriteLongshot(
     split: "OOS" as const,
   }));
 
-  if (usable && !reason) {
-    const rk = robustK ?? 0;
-    reason =
-      rk === 0
-        ? "稳健规则给出 k = 0：样本内与样本外的较差一侧为负，不加仓。"
-        : `稳健 k = ${kLabel(rk)}（最大化 min(样本内, 样本外)）。样本内最优 k 不当作结论。`;
+  let reason = walk.reason;
+  if (splitUsable && isBestK != null && robustK != null && isBestK !== robustK) {
+    reason += ` 单次切分的样本内最优 k=${kLabel(isBestK)} 不作数。`;
   }
 
   return {
@@ -351,8 +525,9 @@ export function runFavoriteLongshot(
         "分箱 20¢ / 80¢",
         "每市场一笔",
         "中间价 + taker 费",
-        "按入场时间 70/30 切样本",
-        "q 只用样本内命中率",
+        "按入场自然月滚动，当月 q 只用此前月份",
+        "k 不在当月重估",
+        "70/30 切分只作对照",
       ],
     },
     seriesN: series.length,
@@ -376,6 +551,7 @@ export function runFavoriteLongshot(
       ...is.map((t) => ({ ...t, split: "IS" as const })),
       ...oos.map((t) => ({ ...t, split: "OOS" as const })),
     ],
+    walk,
   };
 }
 

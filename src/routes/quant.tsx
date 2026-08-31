@@ -221,14 +221,14 @@ function BacktestPanel({
     <section id="backtest" className="space-y-4">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <h2 className="text-lg font-semibold tracking-tight">热门长尾反转 · 仓位比重</h2>
+          <h2 className="text-lg font-semibold tracking-tight">热门长尾反转 · 按月回测</h2>
           <p className="mt-1 max-w-2xl text-sm leading-relaxed text-muted">
-            先验锁死：低价 YES（≤20¢）买 NO，高价 YES（≥80¢）买 YES。只扫 Kelly 乘数 k。
-            按入场时间切 70/30，q 只用样本内。取两侧较差的收益最大的 k，不是样本内最高的那个。
+            先验锁死 20¢/80¢。按入场自然月滚动：当月的 q 只用此前月份，k 不在当月重估。
+            稳健 k 看最差月份，不是整段路径最高。
           </p>
         </div>
         <Button onClick={() => void run()} disabled={busy}>
-          {busy ? "采集并回测中…" : report ? "重新采集并回测" : "采集已结算盘并回测"}
+          {busy ? "采集并回测中…" : report ? "补历史并按月回测" : "采集已结算盘并按月回测"}
         </Button>
       </div>
       {err ? <p className="text-sm text-danger">{err}</p> : null}
@@ -236,8 +236,7 @@ function BacktestPanel({
       {!report ? (
         <Card>
           <p className="text-sm leading-relaxed text-muted">
-            还没有跑过。会去拉已结算市场的前 14 天 12 小时 K 线（已关闭盘口不提供更细的历史），
-            每市场只记一笔，再扫五个 k。
+            还没有跑过。会拉已结算市场的前 14 天 12 小时 K 线，按入场月份滚动，每市场只记一笔。
           </p>
         </Card>
       ) : (
@@ -248,42 +247,55 @@ function BacktestPanel({
 }
 
 function ReportView({ report, notes }: { report: BacktestReport; notes: string }) {
-  const chart = report.rows.map((r) => ({
+  const walk = report.walk;
+  const monthChart = (walk?.months ?? []).map((m) => ({
+    month: m.month.slice(2),
+    等权: Number((m.unitMean * 100).toFixed(2)),
+    笔数: m.n,
+  }));
+  const walkEquity = (walk?.equity ?? []).map((p) => ({
+    month: p.month.slice(2),
+    bankroll: Number(p.bankroll.toFixed(2)),
+  }));
+  const splitChart = report.rows.map((r) => ({
     k: r.label,
     样本内: Number((r.isReturn * 100).toFixed(2)),
     样本外: Number((r.oosReturn * 100).toFixed(2)),
-    较差侧: Number((r.minReturn * 100).toFixed(2)),
-  }));
-  const equity = report.equity.map((p, i) => ({
-    i,
-    bankroll: Number(p.bankroll.toFixed(2)),
-    split: p.split,
   }));
   const robustLabel = report.robustK == null ? "—" : report.robustK === 0 ? "0 空仓" : kLabel(report.robustK);
+  const pathBest = walk?.pathBestK == null ? "—" : walk.pathBestK === 0 ? "0" : kLabel(walk.pathBestK);
   const isBestLabel = report.isBestK == null ? "—" : kLabel(report.isBestK);
   const oosOfIsBest = report.rows.find((r) => r.k === report.isBestK)?.oosReturn;
   const lsIs = report.bins.is.find((b) => b.bin === "longshot");
   const fvIs = report.bins.is.find((b) => b.bin === "favorite");
+  const kLabels = report.rows.map((r) => r.label);
 
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-        <Kpi label="稳健 k" value={robustLabel} hint={report.usable ? "两侧较差取最大" : "样本不足"} />
+        <Kpi label="滚动稳健 k" value={robustLabel} hint={walk?.usable ? "最差月份取最大" : "月份不足"} />
         <Kpi
-          label="样本内最优 k"
-          value={isBestLabel}
-          hint={oosOfIsBest == null ? "勿使用" : `它的样本外 ${pct(oosOfIsBest)}`}
+          label="路径最优 k"
+          value={pathBest}
+          hint="整段收益最高，勿用"
         />
-        <Kpi label="成交" value={`${report.tradeN}`} hint={`内 ${report.isN} · 外 ${report.oosN}`} />
-        <Kpi label="等权样本外" value={cents(report.unit.oosMean)} hint={`全样本 ${cents(report.unit.allMean)}`} />
+        <Kpi
+          label="滚动月份"
+          value={`${walk?.tradedMonths ?? 0}`}
+          hint={`有成交 ${report.tradeN} · 覆盖 ${(walk?.months ?? []).length} 月`}
+        />
+        <Kpi
+          label="滚动等权"
+          value={cents(walk?.unitAfterFirst ?? 0)}
+          hint="去掉无先验的首月"
+        />
       </div>
 
       <Card className={report.usable && (report.robustK ?? 0) > 0 ? "border-accent/40" : "border-warn/40"}>
         <p className="text-sm leading-relaxed text-fg">{report.reason}</p>
-        {report.isBestK != null && report.robustK != null && report.isBestK !== report.robustK ? (
+        {walk?.pathBestK != null && report.robustK != null && walk.pathBestK !== report.robustK ? (
           <p className="mt-2 text-sm leading-relaxed text-muted">
-            过拟合对照：若把样本内最优 k={kLabel(report.isBestK)} 当答案，样本外是{" "}
-            {oosOfIsBest == null ? "—" : pct(oosOfIsBest)}；稳健规则选 k={robustLabel}。
+            过拟合对照：路径最优 k={pathBest} 把整段收益抬高，稳健规则看最差月份，选 k={robustLabel}。
           </p>
         ) : null}
         <p className="mt-2 text-xs text-subtle">{notes}</p>
@@ -291,31 +303,39 @@ function ReportView({ report, notes }: { report: BacktestReport; notes: string }
 
       <div className="grid gap-4 lg:grid-cols-2">
         <Card>
-          <h3 className="text-sm font-medium">五个 k 的收益</h3>
-          <p className="mt-1 text-xs text-subtle">纵轴是相对 1000 本金的收益率。较差侧才是稳健目标。</p>
+          <h3 className="text-sm font-medium">每月等权盈亏</h3>
+          <p className="mt-1 text-xs text-subtle">和仓位无关。首月只展示、不计入滚动 k。</p>
           <div className="mt-3 h-56">
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={chart} barSize={14}>
+              <BarChart data={monthChart} barSize={18}>
                 <CartesianGrid stroke="#243040" vertical={false} />
-                <XAxis dataKey="k" tick={{ fill: "#8b97a6", fontSize: 12 }} axisLine={false} tickLine={false} />
-                <YAxis tick={{ fill: "#8b97a6", fontSize: 12 }} axisLine={false} tickLine={false} unit="%" />
+                <XAxis dataKey="month" tick={{ fill: "#8b97a6", fontSize: 11 }} axisLine={false} tickLine={false} />
+                <YAxis
+                  tick={{ fill: "#8b97a6", fontSize: 12 }}
+                  axisLine={false}
+                  tickLine={false}
+                  unit="¢"
+                  domain={[
+                    (min: number) => Math.min(0, Math.floor(min - 5)),
+                    (max: number) => Math.max(0, Math.ceil(max + 5)),
+                  ]}
+                />
                 <Tooltip
                   contentStyle={{ background: "#171d27", border: "1px solid #243040", fontSize: 12 }}
                 />
-                <Bar dataKey="样本内" fill="#5d6a78" radius={4} />
-                <Bar dataKey="样本外" fill="#5eead4" radius={4} />
+                <Bar dataKey="等权" fill="#5eead4" radius={4} />
               </BarChart>
             </ResponsiveContainer>
           </div>
         </Card>
         <Card>
-          <h3 className="text-sm font-medium">权益曲线 · 稳健 k</h3>
-          <p className="mt-1 text-xs text-subtle">样本内走完后接到样本外。中间价，没有排队，没有滑点外的费用。</p>
+          <h3 className="text-sm font-medium">滚动权益 · 稳健 k</h3>
+          <p className="mt-1 text-xs text-subtle">k=0 时本金不动。横轴是入场月份。</p>
           <div className="mt-3 h-56">
             <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={equity}>
+              <LineChart data={walkEquity}>
                 <CartesianGrid stroke="#243040" vertical={false} />
-                <XAxis dataKey="i" tick={{ fill: "#8b97a6", fontSize: 12 }} axisLine={false} tickLine={false} />
+                <XAxis dataKey="month" tick={{ fill: "#8b97a6", fontSize: 11 }} axisLine={false} tickLine={false} />
                 <YAxis tick={{ fill: "#8b97a6", fontSize: 12 }} axisLine={false} tickLine={false} />
                 <Tooltip
                   contentStyle={{ background: "#171d27", border: "1px solid #243040", fontSize: 12 }}
@@ -328,33 +348,73 @@ function ReportView({ report, notes }: { report: BacktestReport; notes: string }
       </div>
 
       <div className="overflow-x-auto rounded-xl border border-border">
+        <table className="w-full min-w-[860px] text-left text-xs">
+          <thead className="bg-elevated text-subtle">
+            <tr>
+              <th className="px-3 py-3 font-medium">月份</th>
+              <th className="px-3 py-3 font-medium">笔数</th>
+              <th className="px-3 py-3 font-medium">命中</th>
+              <th className="px-3 py-3 font-medium">等权</th>
+              <th className="px-3 py-3 font-medium">先验</th>
+              {kLabels.map((lab) => (
+                <th key={lab} className="px-3 py-3 font-medium">
+                  k={lab}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {(walk?.months ?? []).map((m) => (
+              <tr key={m.month} className="border-t border-border">
+                <td className="px-3 py-2 font-mono tabular-nums">{m.month}</td>
+                <td className="px-3 py-2 font-mono tabular-nums">{m.n}</td>
+                <td className="px-3 py-2 font-mono tabular-nums">
+                  {((m.hitRate ?? 0) * 100).toFixed(0)}%
+                </td>
+                <td className={`px-3 py-2 font-mono tabular-nums ${m.unitMean < 0 ? "text-danger" : "text-ok"}`}>
+                  {cents(m.unitMean)}
+                </td>
+                <td className="px-3 py-2 text-subtle">{m.traded ? `前 ${m.priorN} 笔` : "首月/不足"}</td>
+                {m.kRet.map((v, i) => (
+                  <td
+                    key={kLabels[i]}
+                    className={`px-3 py-2 font-mono tabular-nums ${!m.traded ? "text-subtle" : v < 0 ? "text-danger" : ""}`}
+                  >
+                    {m.traded ? pct(v) : "—"}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      <div className="overflow-x-auto rounded-xl border border-border">
         <table className="w-full min-w-[640px] text-left text-xs">
           <thead className="bg-elevated text-subtle">
             <tr>
               <th className="px-3 py-3 font-medium">k</th>
-              <th className="px-3 py-3 font-medium">样本内</th>
-              <th className="px-3 py-3 font-medium">样本外</th>
-              <th className="px-3 py-3 font-medium">较差侧</th>
-              <th className="px-3 py-3 font-medium">样本外回撤</th>
+              <th className="px-3 py-3 font-medium">滚动收益</th>
+              <th className="px-3 py-3 font-medium">最差月</th>
+              <th className="px-3 py-3 font-medium">哪个月</th>
+              <th className="px-3 py-3 font-medium">回撤</th>
               <th className="px-3 py-3 font-medium">标记</th>
             </tr>
           </thead>
           <tbody>
-            {report.rows.map((r) => {
+            {(walk?.kRows ?? []).map((r) => {
               const robust = r.k === report.robustK;
-              const isBest = r.k === report.isBestK;
+              const pathBestRow = r.k === walk?.pathBestK;
               return (
                 <tr key={r.k} className="border-t border-border">
                   <td className="px-3 py-2 font-mono tabular-nums">{r.label}</td>
-                  <td className="px-3 py-2 font-mono tabular-nums">{pct(r.isReturn)}</td>
-                  <td className="px-3 py-2 font-mono tabular-nums">{pct(r.oosReturn)}</td>
-                  <td className="px-3 py-2 font-mono tabular-nums">{pct(r.minReturn)}</td>
-                  <td className="px-3 py-2 font-mono tabular-nums">{(r.oosDd * 100).toFixed(1)}%</td>
+                  <td className="px-3 py-2 font-mono tabular-nums">{pct(r.totalReturn)}</td>
+                  <td className="px-3 py-2 font-mono tabular-nums">{pct(r.worstMonth)}</td>
+                  <td className="px-3 py-2 font-mono tabular-nums">{r.worstMonthKey || "—"}</td>
+                  <td className="px-3 py-2 font-mono tabular-nums">{(r.dd * 100).toFixed(1)}%</td>
                   <td className="px-3 py-2">
                     {robust ? <Badge>稳健</Badge> : null}
-                    {isBest && !robust ? (
-                      <span className="text-warn">样本内最优</span>
-                    ) : null}
+                    {pathBestRow && !robust ? <span className="text-warn">路径最优</span> : null}
                   </td>
                 </tr>
               );
@@ -365,23 +425,6 @@ function ReportView({ report, notes }: { report: BacktestReport; notes: string }
 
       <div className="grid gap-4 md:grid-cols-2">
         <Card>
-          <h3 className="text-sm font-medium">样本内分箱</h3>
-          <ul className="mt-3 space-y-2 text-sm text-muted">
-            <li>
-              长尾（买 NO）{lsIs?.n ?? 0} 笔，命中率 {((lsIs?.hitRate ?? 0) * 100).toFixed(0)}%，均价{" "}
-              {((lsIs?.meanP ?? 0) * 100).toFixed(0)}¢，等权 {cents(lsIs?.meanUnit ?? 0)}
-            </li>
-            <li>
-              热门（买 YES）{fvIs?.n ?? 0} 笔，命中率 {((fvIs?.hitRate ?? 0) * 100).toFixed(0)}%，均价{" "}
-              {((fvIs?.meanP ?? 0) * 100).toFixed(0)}¢，等权 {cents(fvIs?.meanUnit ?? 0)}
-            </li>
-            <li>
-              样本内 q_NO={report.qIs.longshot == null ? "不足" : report.qIs.longshot.toFixed(2)}，q_YES=
-              {report.qIs.favorite == null ? "不足" : report.qIs.favorite.toFixed(2)}
-            </li>
-          </ul>
-        </Card>
-        <Card>
           <h3 className="text-sm font-medium">协议锁死，没有扫这些</h3>
           <ul className="mt-3 list-disc space-y-1 pl-4 text-sm text-muted">
             {report.protocol.locked.map((x) => (
@@ -391,33 +434,26 @@ function ReportView({ report, notes }: { report: BacktestReport; notes: string }
             <li>已结算盘口历史只有 ≥12 小时一根</li>
           </ul>
         </Card>
-      </div>
-
-      <div className="overflow-x-auto rounded-xl border border-border">
-        <table className="w-full min-w-[720px] text-left text-xs">
-          <thead className="bg-elevated text-subtle">
-            <tr>
-              <th className="px-3 py-3 font-medium">切分</th>
-              <th className="px-3 py-3 font-medium">箱</th>
-              <th className="px-3 py-3 font-medium">市场</th>
-              <th className="px-3 py-3 font-medium">中间价</th>
-              <th className="px-3 py-3 font-medium">结算</th>
-              <th className="px-3 py-3 font-medium">等权盈亏</th>
-            </tr>
-          </thead>
-          <tbody>
-            {report.trades.slice(0, 14).map((t) => (
-              <tr key={`${t.tokenId}-${t.t}`} className="border-t border-border">
-                <td className="px-3 py-2">{t.split === "IS" ? "内" : "外"}</td>
-                <td className="px-3 py-2">{t.bin === "longshot" ? "长尾" : "热门"}</td>
-                <td className="max-w-[280px] truncate px-3 py-2">{t.question}</td>
-                <td className="px-3 py-2 font-mono tabular-nums">{(t.yesMid * 100).toFixed(1)}¢</td>
-                <td className="px-3 py-2">{t.y === 1 ? "YES" : "NO"}</td>
-                <td className="px-3 py-2 font-mono tabular-nums">{cents(t.unitPnl)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+        <Card>
+          <h3 className="text-sm font-medium">单次 70/30 对照</h3>
+          <p className="mt-2 text-sm leading-relaxed text-muted">
+            样本内最优 k={isBestLabel}
+            {oosOfIsBest == null ? "" : `，它的样本外 ${pct(oosOfIsBest)}`}
+            。长尾 {lsIs?.n ?? 0} 笔等权 {cents(lsIs?.meanUnit ?? 0)}；热门 {fvIs?.n ?? 0} 笔等权{" "}
+            {cents(fvIs?.meanUnit ?? 0)}。这一刀不作结论。
+          </p>
+          <div className="mt-3 h-40">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={splitChart} barSize={12}>
+                <CartesianGrid stroke="#243040" vertical={false} />
+                <XAxis dataKey="k" tick={{ fill: "#8b97a6", fontSize: 12 }} axisLine={false} tickLine={false} />
+                <YAxis tick={{ fill: "#8b97a6", fontSize: 12 }} axisLine={false} tickLine={false} unit="%" />
+                <Bar dataKey="样本内" fill="#5d6a78" radius={4} />
+                <Bar dataKey="样本外" fill="#5eead4" radius={4} />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        </Card>
       </div>
     </div>
   );
