@@ -17,6 +17,14 @@ import {
   type PricePoint,
 } from "@/lib/quant/backtest";
 import { runComplement, type ComplementReport } from "@/lib/quant/complement";
+import {
+  cToWholeF,
+  parseWxBucket,
+  runNowcast,
+  ymdInZone,
+  zoneMidnightUnix,
+  type NowcastReport,
+} from "@/lib/quant/weather-bt";
 
 const UA = { "User-Agent": "OrbitDesk/1.0 (research)", Accept: "application/json" };
 
@@ -35,6 +43,7 @@ export type BacktestBoard = {
   run: BacktestRun | null;
   report: BacktestReport | null;
   complement: ComplementReport | null;
+  nowcast: NowcastReport | null;
   error?: string;
 };
 
@@ -42,6 +51,7 @@ const g = globalThis as typeof globalThis & {
   __orbitBtLock__?: Promise<BacktestBoard>;
   __orbitCompLock__?: Promise<BacktestBoard>;
   __orbitFocusLock__?: Promise<BacktestBoard>;
+  __orbitWxLock__?: Promise<BacktestBoard>;
 };
 
 function jsonArr(raw: unknown): string[] {
@@ -147,9 +157,10 @@ async function loadHistory(
   token: string,
   startTs: number,
   endTs: number,
+  minSpanSec = 2 * 86400,
 ): Promise<{ points: PricePoint[]; minute: boolean }> {
   const span = Math.min(endTs, startTs + HISTORY_WINDOW_SEC - 120);
-  if (span - startTs < 2 * 86400) return { points: [], minute: false };
+  if (span - startTs < minSpanSec) return { points: [], minute: false };
   try {
     const j = (await fetchJson(
       `https://clob.polymarket.com/prices-history?market=${token}&startTs=${startTs}&endTs=${span}&fidelity=${FIDELITY_MIN}`,
@@ -485,6 +496,10 @@ async function ensureTapeColumns(): Promise<void> {
     "alter table bt_series add column if not exists no_points_json text not null default '[]'",
   );
   await sql.query("alter table bt_series add column if not exists n_no_points integer");
+  await sql.query("alter table bt_series add column if not exists wx_city text");
+  await sql.query("alter table bt_series add column if not exists wx_event_date text");
+  await sql.query("alter table bt_series add column if not exists wx_tz text");
+  await sql.query("alter table bt_series add column if not exists wx_obs_json text");
 }
 
 async function lookupNoToken(conditionId: string, yesToken: string): Promise<string | null> {
@@ -614,6 +629,10 @@ async function loadSeries(): Promise<BtSeries[]> {
   const barMap = new Map<string, number>();
   const noMap = new Map<string, PricePoint[]>();
   const noTokenMap = new Map<string, string>();
+  const wxCity = new Map<string, string>();
+  const wxDate = new Map<string, string>();
+  const wxTz = new Map<string, string>();
+  const wxObs = new Map<string, PricePoint[]>();
   try {
     const extra = await sql<{
       token_id: string;
@@ -621,12 +640,21 @@ async function loadSeries(): Promise<BtSeries[]> {
       bar_sec: number | null;
       no_token_id: string | null;
       no_points_json: string | null;
+      wx_city: string | null;
+      wx_event_date: string | null;
+      wx_tz: string | null;
+      wx_obs_json: string | null;
     }>`
-      select token_id, prints_json, bar_sec, no_token_id, no_points_json from bt_series
+      select token_id, prints_json, bar_sec, no_token_id, no_points_json,
+             wx_city, wx_event_date, wx_tz, wx_obs_json
+      from bt_series
     `;
     for (const r of extra) {
       if (r.bar_sec != null) barMap.set(r.token_id, Number(r.bar_sec));
       if (r.no_token_id) noTokenMap.set(r.token_id, r.no_token_id);
+      if (r.wx_city) wxCity.set(r.token_id, r.wx_city);
+      if (r.wx_event_date) wxDate.set(r.token_id, r.wx_event_date);
+      if (r.wx_tz) wxTz.set(r.token_id, r.wx_tz);
       try {
         const parsed = JSON.parse(r.prints_json ?? "[]") as PricePoint[];
         if (Array.isArray(parsed)) printsMap.set(r.token_id, parsed);
@@ -636,6 +664,12 @@ async function loadSeries(): Promise<BtSeries[]> {
       try {
         const parsed = JSON.parse(r.no_points_json ?? "[]") as PricePoint[];
         if (Array.isArray(parsed)) noMap.set(r.token_id, parsed);
+      } catch {
+        /* ignore */
+      }
+      try {
+        const parsed = JSON.parse(r.wx_obs_json ?? "[]") as PricePoint[];
+        if (Array.isArray(parsed)) wxObs.set(r.token_id, parsed);
       } catch {
         /* ignore */
       }
@@ -680,6 +714,10 @@ async function loadSeries(): Promise<BtSeries[]> {
       barSec: barMap.get(r.token_id),
       noTokenId: noTokenMap.get(r.token_id),
       noPoints: noMap.get(r.token_id) ?? [],
+      wxCity: wxCity.get(r.token_id),
+      wxDate: wxDate.get(r.token_id),
+      wxTz: wxTz.get(r.token_id),
+      wxObs: wxObs.get(r.token_id),
     };
   });
 }
@@ -751,6 +789,227 @@ async function persistComplement(report: ComplementReport, notes: string): Promi
   `;
 }
 
+const WX_BOOKS = [
+  { seriesId: "10005", city: "NYC", station: "LGA", tz: "America/New_York" },
+  { seriesId: "10726", city: "Chicago", station: "ORD", tz: "America/Chicago" },
+  { seriesId: "10728", city: "Miami", station: "MIA", tz: "America/New_York" },
+  { seriesId: "10006", city: "London", station: "EGLC", tz: "Europe/London" },
+] as const;
+
+function nextYmd(ymd: string): string {
+  const [y, m, d] = ymd.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d + 1)).toISOString().slice(0, 10);
+}
+
+async function fetchText(url: string, timeoutMs = 45_000): Promise<string> {
+  const res = await fetch(url, { headers: UA, signal: AbortSignal.timeout(timeoutMs) });
+  if (!res.ok) throw new Error(`http ${res.status}`);
+  return res.text();
+}
+
+async function loadIem(station: string, startYmd: string, endYmd: string): Promise<PricePoint[]> {
+  const [y1, m1, d1] = startYmd.split("-");
+  const [y2, m2, d2] = endYmd.split("-");
+  const url =
+    `https://mesonet.agron.iastate.edu/cgi-bin/request/asos.py?station=${station}` +
+    `&data=tmpc&year1=${y1}&month1=${Number(m1)}&day1=${Number(d1)}` +
+    `&year2=${y2}&month2=${Number(m2)}&day2=${Number(d2)}` +
+    `&tz=UTC&format=onlycomma&latlon=no&elev=no&missing=empty&trace=empty&direct=no&report_type=3`;
+  try {
+    const text = await fetchText(url);
+    const out: PricePoint[] = [];
+    for (const line of text.split("\n")) {
+      const cols = line.split(",");
+      if (cols.length < 3 || cols[0] === "station") continue;
+      const ms = Date.parse(`${cols[1].replace(" ", "T")}Z`);
+      const c = Number(cols[2]);
+      if (!Number.isFinite(ms) || !Number.isFinite(c)) continue;
+      out.push({ t: Math.floor(ms / 1000), p: cToWholeF(c) });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+function obsOnDay(all: PricePoint[], ymd: string, tz: string): PricePoint[] {
+  const start = zoneMidnightUnix(ymd, tz);
+  const end = zoneMidnightUnix(nextYmd(ymd), tz);
+  return all.filter((p) => p.t >= start && p.t < end);
+}
+
+type WxEvent = {
+  title?: string;
+  endDate?: string;
+  closedTime?: string;
+  startDate?: string;
+  markets?: GammaMarket[];
+};
+
+async function harvestWeather(): Promise<{
+  added: number;
+  byCity: Record<string, number>;
+  jobs: number;
+  iem: string;
+}> {
+  await ensureTapeColumns();
+  const sql = await getSql();
+  const existing = await loadSeries();
+  const have = new Set(existing.map((r) => r.tokenId));
+  const today = ymdInZone(Math.floor(Date.now() / 1000), "UTC");
+  const iem = new Map<string, PricePoint[]>();
+  for (const book of WX_BOOKS) {
+    iem.set(book.station, await loadIem(book.station, "2025-01-01", today));
+  }
+
+  const jobs: Array<{
+    token: string;
+    noToken?: string;
+    conditionId: string;
+    question: string;
+    resolved: 0 | 1;
+    volume: number;
+    created: number;
+    closed: number;
+    city: string;
+    ymd: string;
+    tz: string;
+    obs: PricePoint[];
+    wantNo: boolean;
+  }> = [];
+
+  for (const book of WX_BOOKS) {
+    for (const offset of [0, 20, 40, 60]) {
+      let events: WxEvent[] = [];
+      try {
+        const raw = await fetchJson(
+          `https://gamma-api.polymarket.com/events?series_id=${book.seriesId}&closed=true&limit=20&offset=${offset}&order=endDate&ascending=false`,
+        );
+        if (Array.isArray(raw)) events = raw as WxEvent[];
+      } catch {
+        continue;
+      }
+      const allObs = iem.get(book.station) ?? [];
+      for (const ev of events) {
+        const end = parseTs(ev.endDate) ?? parseTs(ev.closedTime);
+        if (!end) continue;
+        const ymd = ymdInZone(end, book.tz);
+        const obs = obsOnDay(allObs, ymd, book.tz);
+        if (obs.length < 4) continue;
+        for (const m of ev.markets ?? []) {
+          const q = String(m.question ?? "");
+          const bucket = parseWxBucket(q);
+          if (!bucket || bucket.kind === "exact") continue;
+          const prices = jsonArr(m.outcomePrices).map(Number).filter((n) => Number.isFinite(n));
+          if (prices.length < 2) continue;
+          const y: 0 | 1 | null = prices[0] >= 0.98 ? 1 : prices[0] <= 0.02 ? 0 : null;
+          if (y == null) continue;
+          const tokens = jsonArr(m.clobTokenIds);
+          if (!tokens[0] || have.has(tokens[0])) continue;
+          const created = parseTs(m.createdAt) ?? parseTs(ev.startDate);
+          const closed = parseTs(m.closedTime) ?? parseTs(m.endDate) ?? end;
+          if (!created || !closed || closed - created < 4 * 3600) continue;
+          const volume = Number(m.volumeNum ?? m.volume ?? 0) || 0;
+          if (volume < 50) continue;
+          jobs.push({
+            token: tokens[0],
+            noToken: tokens[1],
+            conditionId: String(m.conditionId ?? ""),
+            question: q,
+            resolved: y,
+            volume,
+            created,
+            closed,
+            city: book.city,
+            ymd,
+            tz: book.tz,
+            obs,
+            wantNo: bucket.kind !== "or_above",
+          });
+        }
+      }
+    }
+  }
+
+  jobs.sort((a, b) => a.closed - b.closed);
+  const cap = jobs.slice(0, 160);
+  let inserted = 0;
+  const byCity: Record<string, number> = {};
+  const chunk = 8;
+  for (let i = 0; i < cap.length; i += chunk) {
+    const slice = cap.slice(i, i + chunk);
+    const parts = await Promise.allSettled(
+      slice.map(async (job) => {
+        const yes = await loadHistory(job.token, job.created, job.closed, 4 * 3600);
+        let noPts: PricePoint[] = [];
+        let noToken = job.noToken && job.noToken !== job.token ? job.noToken : null;
+        if (job.wantNo) {
+          if (!noToken) noToken = await lookupNoToken(job.conditionId, job.token);
+          if (noToken && noToken !== job.token) {
+            const no = await loadHistory(noToken, job.created, job.closed, 4 * 3600);
+            if (no.minute) noPts = no.points;
+          }
+        }
+        return { job, yes, noToken, noPts };
+      }),
+    );
+    for (const p of parts) {
+      if (p.status !== "fulfilled") continue;
+      const { job, yes, noToken, noPts } = p.value;
+      if (!yes.minute || yes.points.length < 2) continue;
+      const keepNo = Boolean(noToken) && noPts.length >= 2;
+      const yesJson = JSON.stringify(yes.points);
+      const noJson = JSON.stringify(keepNo ? noPts : []);
+      const obsJson = JSON.stringify(job.obs);
+      await sql`
+        insert into bt_series (
+          token_id, condition_id, question, category, resolved, volume,
+          created_ts, closed_ts, n_points, points_json, bar_sec,
+          no_token_id, no_points_json, n_no_points,
+          wx_city, wx_event_date, wx_tz, wx_obs_json
+        ) values (
+          ${job.token}, ${job.conditionId}, ${job.question}, ${"weather"}, ${job.resolved},
+          ${job.volume}, ${job.created}, ${job.closed}, ${yes.points.length}, ${yesJson}, 60,
+          ${keepNo ? noToken : null}, ${noJson}, ${keepNo ? noPts.length : 0},
+          ${job.city}, ${job.ymd}, ${job.tz}, ${obsJson}
+        )
+        on conflict (token_id) do nothing
+      `;
+      inserted += 1;
+      byCity[job.city] = (byCity[job.city] ?? 0) + 1;
+    }
+  }
+  return {
+    added: inserted,
+    byCity,
+    jobs: cap.length,
+    iem: [...iem.entries()].map(([k, v]) => `${k}:${v.length}`).join(" "),
+  };
+}
+
+async function persistNowcast(report: NowcastReport, notes: string): Promise<void> {
+  const sql = await getSql();
+  const summary = `${notes} ${report.reason}`.slice(0, 240);
+  await sql`
+    update strategies
+    set status = 'evaluated',
+        next_action = ${summary}
+    where slug = 'weather-nowcast'
+  `;
+  await sql`
+    insert into evaluations (strategy_id, verdict, score, body)
+    select id,
+           ${report.tradable ? "pass_with_conditions" : "fail_conditions"},
+           ${report.tradable ? 70 : 42},
+           ${report.reason}
+    from strategies where slug = 'weather-nowcast'
+      and not exists (
+        select 1 from evaluations e
+        where e.strategy_id = strategies.id and e.body = ${report.reason}
+      )
+  `;
+}
+
 async function readBoard(): Promise<BacktestBoard> {
   const sql = await getSql();
   const runs = await sql<BacktestRun>`
@@ -763,11 +1022,12 @@ async function readBoard(): Promise<BacktestBoard> {
   const run = runs[0] ?? null;
   const series = await loadSeries().catch(() => [] as BtSeries[]);
   const complement = series.length ? runComplement(series) : null;
+  const nowcast = series.length ? runNowcast(series) : null;
   if (series.length) {
     const report = runFavoriteLongshot(series);
-    return { run, report, complement };
+    return { run, report, complement, nowcast };
   }
-  if (!run) return { run: null, report: null, complement };
+  if (!run) return { run: null, report: null, complement, nowcast };
   const raw = await sql<{ report_json: string }>`select report_json from bt_runs where id = ${run.id}`;
   let report: BacktestReport | null = null;
   try {
@@ -775,7 +1035,7 @@ async function readBoard(): Promise<BacktestBoard> {
   } catch {
     report = null;
   }
-  return { run, report, complement };
+  return { run, report, complement, nowcast };
 }
 
 async function runNow(): Promise<BacktestBoard> {
@@ -822,6 +1082,18 @@ async function runFocusNow(): Promise<BacktestBoard> {
   return readBoard();
 }
 
+async function runNowcastNow(): Promise<BacktestBoard> {
+  const { added, byCity, jobs, iem } = await harvestWeather();
+  const series = await loadSeries();
+  const nowcast = runNowcast(series);
+  const cityNote = Object.entries(byCity)
+    .map(([c, n]) => `${c} ${n}`)
+    .join("、");
+  const notes = `天气 ${added} 条（${cityNote || "无新"}）。IEM ${iem} 候选 ${jobs}。库存天气 ${nowcast.seriesN}，信号 ${nowcast.tradeN}。3¢/METAR 不改。`;
+  await persistNowcast(nowcast, notes);
+  return readBoard();
+}
+
 export const getBacktestBoard = createServerFn({ method: "GET" }).handler(async () => {
   try {
     return await readBoard();
@@ -830,6 +1102,7 @@ export const getBacktestBoard = createServerFn({ method: "GET" }).handler(async 
       run: null,
       report: null,
       complement: null,
+      nowcast: null,
       error: err instanceof Error ? err.message : "回测表尚未就绪",
     };
   }
@@ -841,7 +1114,12 @@ export const runFavoriteLongshotBt = createServerFn({ method: "POST" }).handler(
     try {
       return await runNow();
     } catch (err) {
-      const fallback = await readBoard().catch(() => ({ run: null, report: null, complement: null }));
+      const fallback = await readBoard().catch(() => ({
+        run: null,
+        report: null,
+        complement: null,
+        nowcast: null,
+      }));
       return {
         ...fallback,
         error: err instanceof Error ? err.message : "回测失败",
@@ -860,7 +1138,12 @@ export const runComplementBt = createServerFn({ method: "POST" }).handler(async 
     try {
       return await runComplementNow();
     } catch (err) {
-      const fallback = await readBoard().catch(() => ({ run: null, report: null, complement: null }));
+      const fallback = await readBoard().catch(() => ({
+        run: null,
+        report: null,
+        complement: null,
+        nowcast: null,
+      }));
       return {
         ...fallback,
         error: err instanceof Error ? err.message : "互补回测失败",
@@ -879,7 +1162,12 @@ export const runFocusBt = createServerFn({ method: "POST" }).handler(async () =>
     try {
       return await runFocusNow();
     } catch (err) {
-      const fallback = await readBoard().catch(() => ({ run: null, report: null, complement: null }));
+      const fallback = await readBoard().catch(() => ({
+        run: null,
+        report: null,
+        complement: null,
+        nowcast: null,
+      }));
       return {
         ...fallback,
         error: err instanceof Error ? err.message : "加样本失败",
@@ -889,5 +1177,29 @@ export const runFocusBt = createServerFn({ method: "POST" }).handler(async () =>
     }
   })();
   g.__orbitFocusLock__ = work;
+  return work;
+});
+
+export const runNowcastBt = createServerFn({ method: "POST" }).handler(async () => {
+  if (g.__orbitWxLock__) return g.__orbitWxLock__;
+  const work = (async () => {
+    try {
+      return await runNowcastNow();
+    } catch (err) {
+      const fallback = await readBoard().catch(() => ({
+        run: null,
+        report: null,
+        complement: null,
+        nowcast: null,
+      }));
+      return {
+        ...fallback,
+        error: err instanceof Error ? err.message : "天气回测失败",
+      };
+    } finally {
+      g.__orbitWxLock__ = undefined;
+    }
+  })();
+  g.__orbitWxLock__ = work;
   return work;
 });

@@ -44,6 +44,10 @@ export type BtSeries = {
   barSec?: number;
   noTokenId?: string;
   noPoints?: PricePoint[];
+  wxCity?: string;
+  wxDate?: string;
+  wxTz?: string;
+  wxObs?: PricePoint[];
 };
 
 export type BtTrade = {
@@ -227,6 +231,10 @@ export function extractTrades(series: BtSeries[], skipped?: Record<string, numbe
   };
   const out: BtTrade[] = [];
   for (const s of series) {
+    if (s.category === "weather") {
+      bump("weather_separate");
+      continue;
+    }
     if (s.resolved !== 0 && s.resolved !== 1) {
       bump("unresolved");
       continue;
@@ -589,9 +597,10 @@ export function runFavoriteLongshot(
   const kGrid = [...(opts?.kGrid ?? K_GRID)];
   const bankroll0 = opts?.bankroll0 ?? BANKROLL0;
   const skipped: Record<string, number> = {};
-  const minuteSeries = series.filter((s) => isMinuteBars(s.points, s.barSec));
+  const directional = series.filter((s) => s.category !== "weather");
+  const minuteSeries = directional.filter((s) => isMinuteBars(s.points, s.barSec));
   const tapeLevel: "1m" | "12h" = minuteSeries.length >= MIN_IS ? "1m" : "12h";
-  const used = tapeLevel === "1m" ? minuteSeries : series;
+  const used = tapeLevel === "1m" ? minuteSeries : directional;
   const trades = extractTrades(used, skipped);
   const { is, oos, splitAt } = timeSplit(trades);
   const qIs = isImpliedQ(is);
@@ -664,7 +673,7 @@ export function runFavoriteLongshot(
 
   let reason = walk.reason;
   if (tapeLevel === "1m") {
-    reason += ` 主带 1 分钟中间价，${used.length}/${series.length} 条。`;
+    reason += ` 主带 1 分钟中间价，${used.length}/${directional.length} 条。`;
   } else {
     reason += ` 1 分钟序列 ${minuteSeries.length}，不足 ${MIN_IS}，本轮仍用 12h。`;
   }
@@ -703,7 +712,7 @@ export function runFavoriteLongshot(
         "70/30 切分只作对照",
       ],
     },
-    seriesN: series.length,
+    seriesN: directional.length,
     tapeN: used.length,
     minuteN: minuteSeries.length,
     tradeN: trades.length,

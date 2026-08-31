@@ -177,6 +177,10 @@ export function extractComplement(
   };
   const out: CompTrade[] = [];
   for (const s of series) {
+    if (s.category === "weather") {
+      bump("weather_separate");
+      continue;
+    }
     const yes = cleanPoints(s.points);
     const no = cleanPoints(s.noPoints);
     if (yes.length < 2) {

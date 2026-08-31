@@ -25,9 +25,10 @@ import { evaluateQuote, FEE_RATE, peakFeePerShare } from "@/lib/quant/engine";
 import { kLabel, type BacktestReport } from "@/lib/quant/backtest";
 import { KERNEL_CODE } from "@/lib/quant/kernels";
 import { CATEGORY_LABEL, FAMILY_LABEL } from "@/lib/labels";
-import { getBacktestBoard, runComplementBt, runFavoriteLongshotBt, runFocusBt } from "@/lib/server/backtest";
+import { getBacktestBoard, runComplementBt, runFavoriteLongshotBt, runFocusBt, runNowcastBt } from "@/lib/server/backtest";
 import { listQuantBoard } from "@/lib/server/quant";
 import type { ComplementReport } from "@/lib/quant/complement";
+import type { NowcastReport } from "@/lib/quant/weather-bt";
 
 export const Route = createFileRoute("/quant")({
   loader: async () => {
@@ -69,6 +70,7 @@ function QuantPage() {
 
       <BacktestPanel initial={bt} />
       <ComplementPanel initial={bt} />
+      <WeatherPanel initial={bt} />
 
       <Card>
         <h2 className="text-sm font-medium">三层数字，不要混</h2>
@@ -516,6 +518,177 @@ function ComplementPanel({
                     </td>
                     <td className="px-3 py-2 font-mono tabular-nums text-subtle">
                       {m.n === 0 ? "—" : `${m.surviveN}/${m.n}`}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          <Card>
+            <h3 className="text-sm font-medium">协议锁死，没有扫这些</h3>
+            <ul className="mt-3 list-disc space-y-1 pl-4 text-sm text-muted">
+              {report.protocol.locked.map((x) => (
+                <li key={x}>{x}</li>
+              ))}
+            </ul>
+          </Card>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function WeatherPanel({
+  initial,
+}: {
+  initial: {
+    nowcast?: NowcastReport | null;
+    error?: string;
+  };
+}) {
+  const router = useRouter();
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const report = initial.nowcast ?? null;
+
+  async function run() {
+    setBusy(true);
+    setErr("");
+    try {
+      const board = await runNowcastBt();
+      if (board?.error) setErr(board.error);
+      await router.invalidate();
+    } catch {
+      setErr("天气回测失败，请再试一次。");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const cityChart = (report?.cities ?? []).map((c) => ({
+    城市: c.city,
+    同分钟: Number((c.sameMean * 100).toFixed(2)),
+    "60秒": Number((c.delayMean * 100).toFixed(2)),
+  }));
+  const monthChart = (report?.months ?? []).map((m) => ({
+    month: m.month.slice(2),
+    同分钟: Number((m.sameMean * 100).toFixed(2)),
+    "60秒": Number((m.delayMean * 100).toFixed(2)),
+    笔数: m.n,
+  }));
+
+  return (
+    <section id="nowcast" className="min-w-0 space-y-4">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <h2 className="text-lg font-semibold tracking-tight">天气 nowcast · METAR 锁仓</h2>
+          <p className="mt-1 max-w-2xl text-sm leading-relaxed text-muted">
+            热门长尾已经走完。这里用 IEM 小时观测的当日最高温，对 1 分钟中间价。
+            越过「°F or higher」买 YES；地板档已被越过则买真实 NO。3¢ 与时钟误差不扫。
+          </p>
+        </div>
+        <Button onClick={() => void run()} disabled={busy}>
+          {busy ? "采集并回测中…" : "采天气并回测 nowcast"}
+        </Button>
+      </div>
+      {err ? <p className="text-sm text-danger">{err}</p> : null}
+
+      {!report || report.seriesN === 0 ? (
+        <Card>
+          <p className="text-sm leading-relaxed text-muted">
+            {report?.reason ||
+              "还没有天气序列。会拉 NYC / Chicago / Miami / London 已结算的日最高温尾档，并对 LaGuardia 等站点的 IEM ASOS。"}
+          </p>
+        </Card>
+      ) : (
+        <div className="min-w-0 space-y-4">
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+            <Kpi label="天气序列" value={`${report.tapeN}/${report.seriesN}`} hint="1 分钟尾档" />
+            <Kpi
+              label="同分钟等权"
+              value={cents(report.sameMean)}
+              hint={`锁 ${report.lockN} · 死档 ${report.deadN}`}
+            />
+            <Kpi
+              label="60 秒后"
+              value={cents(report.delayMean)}
+              hint={`存活 ${(report.surviveRate * 100).toFixed(0)}%`}
+            />
+            <Kpi
+              label="可下单"
+              value={report.tradable ? "观察" : "否"}
+              hint={report.tradable ? "规模 1 份，不是 Kelly" : "延迟后不存活或样本不够"}
+            />
+          </div>
+
+          <Card className={report.tradable ? "border-accent/40" : "border-warn/40"}>
+            <p className="text-sm leading-relaxed text-fg">{report.reason}</p>
+            <p className="mt-2 text-xs text-subtle">
+              最小边 {(report.protocol.minEdge * 100).toFixed(0)}¢ · 延迟 {report.protocol.delaySec}s ·
+              扫过 {report.protocol.swept}
+              {report.worstMonthKey ? ` · 最差月 ${report.worstMonthKey} ${cents(report.worstMonth ?? 0)}` : ""}
+            </p>
+          </Card>
+
+          <div className="grid gap-4 lg:grid-cols-2">
+            <Card>
+              <h3 className="text-sm font-medium">按城市 · 同分钟 vs 60 秒</h3>
+              <p className="mt-1 text-xs text-subtle">观测是 IEM 整 °F，不是 Open-Meteo 网格。</p>
+              <div className="mt-3 h-56">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={cityChart} barSize={14}>
+                    <CartesianGrid stroke="#243040" vertical={false} />
+                    <XAxis dataKey="城市" tick={{ fill: "#8b97a6", fontSize: 11 }} axisLine={false} tickLine={false} />
+                    <YAxis tick={{ fill: "#8b97a6", fontSize: 12 }} axisLine={false} tickLine={false} unit="¢" />
+                    <Tooltip contentStyle={{ background: "#171d27", border: "1px solid #243040", fontSize: 12 }} />
+                    <Bar dataKey="同分钟" fill="#5d6a78" radius={4} />
+                    <Bar dataKey="60秒" fill="#5eead4" radius={4} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </Card>
+            <Card>
+              <h3 className="text-sm font-medium">按月</h3>
+              <p className="mt-1 text-xs text-subtle">空月是当天没有锁仓信号，不是没采到盘。</p>
+              <div className="mt-3 h-56">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={monthChart} barSize={10}>
+                    <CartesianGrid stroke="#243040" vertical={false} />
+                    <XAxis dataKey="month" tick={{ fill: "#8b97a6", fontSize: 11 }} axisLine={false} tickLine={false} />
+                    <YAxis tick={{ fill: "#8b97a6", fontSize: 12 }} axisLine={false} tickLine={false} unit="¢" />
+                    <Tooltip contentStyle={{ background: "#171d27", border: "1px solid #243040", fontSize: 12 }} />
+                    <Bar dataKey="60秒" fill="#5eead4" radius={4} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </Card>
+          </div>
+
+          <div className="overflow-x-auto rounded-xl border border-border">
+            <table className="w-full min-w-[520px] text-left text-xs">
+              <thead className="bg-elevated text-subtle">
+                <tr>
+                  <th className="px-3 py-3 font-medium">城市</th>
+                  <th className="px-3 py-3 font-medium">笔数</th>
+                  <th className="px-3 py-3 font-medium">同分钟</th>
+                  <th className="px-3 py-3 font-medium">60 秒</th>
+                  <th className="px-3 py-3 font-medium">存活</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(report.cities ?? []).map((c) => (
+                  <tr key={c.city} className="border-t border-border">
+                    <td className="px-3 py-2">{c.city}</td>
+                    <td className="px-3 py-2 font-mono tabular-nums">{c.n}</td>
+                    <td className={`px-3 py-2 font-mono tabular-nums ${c.sameMean < 0 ? "text-danger" : "text-ok"}`}>
+                      {cents(c.sameMean)}
+                    </td>
+                    <td className={`px-3 py-2 font-mono tabular-nums ${c.delayMean < 0 ? "text-danger" : "text-ok"}`}>
+                      {cents(c.delayMean)}
+                    </td>
+                    <td className="px-3 py-2 font-mono tabular-nums text-subtle">
+                      {(c.surviveRate * 100).toFixed(0)}%
                     </td>
                   </tr>
                 ))}
