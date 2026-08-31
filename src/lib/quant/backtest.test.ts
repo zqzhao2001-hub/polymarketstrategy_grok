@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  compactBars,
   emptyMonths,
   extractTrades,
   focusHarvestMonths,
@@ -45,6 +46,25 @@ function series(partial: {
     ],
   };
 }
+
+describe("1-minute bars", () => {
+  it("compacts flat stretches but keeps the first change", () => {
+    const t0 = 1_700_000_000;
+    const pts = [
+      { t: t0, p: 0.5 },
+      { t: t0 + 60, p: 0.5 },
+      { t: t0 + 120, p: 0.5 },
+      { t: t0 + 180, p: 0.18 },
+      { t: t0 + 240, p: 0.18 },
+      { t: t0 + 300, p: 0.17 },
+    ];
+    const c = compactBars(pts);
+    assert.equal(c[0].p, 0.5);
+    assert.equal(c[1].p, 0.18);
+    assert.equal(c[1].t, t0 + 180);
+    assert.equal(c[c.length - 1].p, 0.17);
+  });
+});
 
 describe("extractTrades protocol locks", () => {
   it("skips a 50¢ quote — bins are not swept", () => {

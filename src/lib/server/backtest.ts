@@ -3,6 +3,7 @@ import { getSql } from "@/lib/db";
 import {
   FIDELITY_MIN,
   HISTORY_WINDOW_SEC,
+  compactBars,
   emptyMonths,
   extractTrades,
   focusHarvestMonths,
@@ -78,8 +79,8 @@ function categoryOf(title: string): string {
   return "cross";
 }
 
-async function fetchJson(url: string): Promise<unknown> {
-  const res = await fetch(url, { headers: UA, signal: AbortSignal.timeout(12_000) });
+async function fetchJson(url: string, timeoutMs = 12_000): Promise<unknown> {
+  const res = await fetch(url, { headers: UA, signal: AbortSignal.timeout(timeoutMs) });
   if (!res.ok) throw new Error(`http ${res.status}`);
   return res.json();
 }
@@ -136,16 +137,27 @@ async function loadClosedMarkets(focus: string[]): Promise<GammaMarket[]> {
   return fetchMarketPages(gammaClosedMonthUrls(months, focus.length > 0));
 }
 
-async function loadHistory(token: string, startTs: number, endTs: number): Promise<PricePoint[]> {
+async function loadHistory(
+  token: string,
+  startTs: number,
+  endTs: number,
+): Promise<{ points: PricePoint[]; minute: boolean }> {
   const span = Math.min(endTs, startTs + HISTORY_WINDOW_SEC - 120);
-  if (span - startTs < 2 * 86400) return [];
+  if (span - startTs < 2 * 86400) return { points: [], minute: false };
   try {
     const j = (await fetchJson(
       `https://clob.polymarket.com/prices-history?market=${token}&startTs=${startTs}&endTs=${span}&fidelity=${FIDELITY_MIN}`,
+      25_000,
     )) as { history?: PricePoint[] };
-    return (j.history ?? []).filter((pt) => Number.isFinite(pt.t) && Number.isFinite(pt.p));
+    const raw = (j.history ?? []).filter((pt) => Number.isFinite(pt.t) && Number.isFinite(pt.p));
+    raw.sort((a, b) => a.t - b.t);
+    const dt = raw.length >= 2 ? raw[1].t - raw[0].t : 0;
+    const minute = dt > 0 && dt <= 90;
+    let points = compactBars(raw);
+    if (points.length > 12_000) points = points.slice(0, 12_000);
+    return { points, minute };
   } catch {
-    return [];
+    return { points: [], minute: false };
   }
 }
 
@@ -223,24 +235,27 @@ async function harvestResolved(): Promise<{ added: number; focus: string[] }> {
     const slice = cap.slice(i, i + chunk);
     const parts = await Promise.allSettled(
       slice.map(async (job) => {
-        const points = await loadHistory(job.token, job.created, job.closed);
-        return { job, points };
+        const hist = await loadHistory(job.token, job.created, job.closed);
+        return { job, hist };
       }),
     );
     for (const p of parts) {
-      if (p.status !== "fulfilled" || p.value.points.length < 2) continue;
-      const { job, points } = p.value;
-      const payload = JSON.stringify(points);
+      if (p.status !== "fulfilled" || p.value.hist.points.length < 2) continue;
+      const { job, hist } = p.value;
+      const payload = JSON.stringify(hist.points);
       await sql`
         insert into bt_series (
           token_id, condition_id, question, category, resolved, volume,
           created_ts, closed_ts, n_points, points_json
         ) values (
           ${job.token}, ${job.conditionId}, ${job.question}, ${job.category}, ${job.resolved},
-          ${job.volume}, ${job.created}, ${job.closed}, ${points.length}, ${payload}
+          ${job.volume}, ${job.created}, ${job.closed}, ${hist.points.length}, ${payload}
         )
         on conflict (token_id) do nothing
       `;
+      if (hist.minute) {
+        await sql`update bt_series set bar_sec = 60 where token_id = ${job.token}`;
+      }
       inserted += 1;
     }
   }
@@ -354,9 +369,53 @@ async function ensurePrintsColumns(): Promise<void> {
     "alter table bt_series add column if not exists prints_json text not null default '[]'",
   );
   await sql.query("alter table bt_series add column if not exists n_prints integer");
+  await sql.query("alter table bt_series add column if not exists bar_sec integer");
+}
+
+async function upgradeToMinute(): Promise<number> {
+  await ensurePrintsColumns();
+  const sql = await getSql();
+  const rows = await sql<{
+    token_id: string;
+    created_ts: number;
+    closed_ts: number;
+  }>`
+    select token_id, created_ts, closed_ts
+    from bt_series
+    where coalesce(bar_sec, 720) > 60
+    order by volume desc
+    limit 220
+  `;
+  let upgraded = 0;
+  const chunk = 6;
+  for (let i = 0; i < rows.length; i += chunk) {
+    const slice = rows.slice(i, i + chunk);
+    const parts = await Promise.allSettled(
+      slice.map(async (row) => {
+        const hist = await loadHistory(row.token_id, Number(row.created_ts), Number(row.closed_ts));
+        return { row, hist };
+      }),
+    );
+    for (const p of parts) {
+      if (p.status !== "fulfilled") continue;
+      const { row, hist } = p.value;
+      if (!hist.minute || hist.points.length < 2) continue;
+      const payload = JSON.stringify(hist.points);
+      await sql`
+        update bt_series
+        set points_json = ${payload},
+            n_points = ${hist.points.length},
+            bar_sec = 60
+        where token_id = ${row.token_id}
+      `;
+      upgraded += 1;
+    }
+  }
+  return upgraded;
 }
 
 async function loadSeries(): Promise<BtSeries[]> {
+  await ensurePrintsColumns();
   const sql = await getSql();
   const rows = await sql<{
     token_id: string;
@@ -374,11 +433,13 @@ async function loadSeries(): Promise<BtSeries[]> {
     from bt_series
   `;
   const printsMap = new Map<string, PricePoint[]>();
+  const barMap = new Map<string, number>();
   try {
-    const extra = await sql<{ token_id: string; prints_json: string | null }>`
-      select token_id, prints_json from bt_series
+    const extra = await sql<{ token_id: string; prints_json: string | null; bar_sec: number | null }>`
+      select token_id, prints_json, bar_sec from bt_series
     `;
     for (const r of extra) {
+      if (r.bar_sec != null) barMap.set(r.token_id, Number(r.bar_sec));
       try {
         const parsed = JSON.parse(r.prints_json ?? "[]") as PricePoint[];
         if (Array.isArray(parsed)) printsMap.set(r.token_id, parsed);
@@ -387,7 +448,7 @@ async function loadSeries(): Promise<BtSeries[]> {
       }
     }
   } catch {
-    /* prints column not applied yet */
+    /* extra columns not applied yet */
   }
   return rows.map((r) => {
     let points: PricePoint[] = [];
@@ -408,6 +469,7 @@ async function loadSeries(): Promise<BtSeries[]> {
       closedTs: Number(r.closed_ts),
       points,
       prints: printsMap.get(r.token_id) ?? [],
+      barSec: barMap.get(r.token_id),
     };
   });
 }
@@ -478,18 +540,20 @@ async function readBoard(): Promise<BacktestBoard> {
 }
 
 async function runNow(): Promise<BacktestBoard> {
+  let upgraded = 0;
+  for (let pass = 0; pass < 3; pass++) {
+    const n = await upgradeToMinute();
+    upgraded += n;
+    if (n < 40) break;
+  }
   const { added, focus } = await harvestResolved();
-  const printN = await harvestPrints();
+  const printN = upgraded > 0 ? 0 : await harvestPrints();
   const series = await loadSeries();
   const report = runFavoriteLongshot(series);
   const still = emptyMonths(extractTrades(series));
   const focusNote = focus.length ? `空月优先 ${focus.join("、")}` : "按月铺开";
   const holeNote = still.length ? `仍空 ${still.join("、")}` : "中间无空月";
-  const catNote = report.categories
-    .slice(0, 4)
-    .map((c) => `${c.category}${c.n}笔`)
-    .join("、");
-  const notes = `新采集 ${added} 条 12h 序列，成交打印 ${printN} 条。库存 ${series.length}。${focusNote}。${holeNote}。板块 ${catNote}。`;
+  const notes = `升级 1分钟 ${upgraded} 条，新序列 ${added}，成交打印 ${printN}。库存 ${series.length}，1m ${report.minuteN}。${focusNote}。${holeNote}。主带 ${report.protocol.tapeLevel}。`;
   await persistRun(report, notes);
   return readBoard();
 }

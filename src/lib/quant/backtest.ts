@@ -24,7 +24,9 @@ export const MIN_OOS = 8;
 export const MIN_BIN = 8;
 export const MIN_MONTHS = 3;
 export const HISTORY_WINDOW_SEC = 14 * 86400;
-export const FIDELITY_MIN = 720;
+/** CLOB fidelity is in minutes. 1 = 1-minute bars. */
+export const FIDELITY_MIN = 1;
+export const BAR_1M_SEC = 60;
 
 export type PricePoint = { t: number; p: number };
 
@@ -39,6 +41,7 @@ export type BtSeries = {
   closedTs: number;
   points: PricePoint[];
   prints?: PricePoint[];
+  barSec?: number;
 };
 
 export type BtTrade = {
@@ -158,10 +161,13 @@ export type BacktestReport = {
     bankroll0: number;
     entry: string;
     tape: string;
+    tapeLevel: "1m" | "12h";
     swept: string;
     locked: string[];
   };
   seriesN: number;
+  tapeN: number;
+  minuteN: number;
   tradeN: number;
   skipped: Record<string, number>;
   isN: number;
@@ -189,6 +195,27 @@ export function monthKey(ts: number): string {
   const y = d.getUTCFullYear();
   const m = String(d.getUTCMonth() + 1).padStart(2, "0");
   return `${y}-${m}`;
+}
+
+/** Drop consecutive flat prints. Keeps 1-minute timing of each price change. */
+export function compactBars(points: PricePoint[], eps = 1e-6): PricePoint[] {
+  if (points.length <= 2) return points;
+  const out: PricePoint[] = [points[0]];
+  for (let i = 1; i < points.length - 1; i++) {
+    const prev = out[out.length - 1];
+    if (Math.abs(points[i].p - prev.p) > eps) out.push(points[i]);
+  }
+  const last = points[points.length - 1];
+  const tail = out[out.length - 1];
+  if (tail.t !== last.t || Math.abs(tail.p - last.p) > eps) out.push(last);
+  return out;
+}
+
+export function isMinuteBars(points: PricePoint[], barSec?: number): boolean {
+  if (barSec != null && barSec > 0) return barSec <= BAR_1M_SEC + 15;
+  if (points.length < 2) return false;
+  const dt = points[1].t - points[0].t;
+  return dt > 0 && dt <= 90;
 }
 
 export function extractTrades(series: BtSeries[], skipped?: Record<string, number>): BtTrade[] {
@@ -560,7 +587,10 @@ export function runFavoriteLongshot(
   const kGrid = [...(opts?.kGrid ?? K_GRID)];
   const bankroll0 = opts?.bankroll0 ?? BANKROLL0;
   const skipped: Record<string, number> = {};
-  const trades = extractTrades(series, skipped);
+  const minuteSeries = series.filter((s) => isMinuteBars(s.points, s.barSec));
+  const tapeLevel: "1m" | "12h" = minuteSeries.length >= MIN_IS ? "1m" : "12h";
+  const used = tapeLevel === "1m" ? minuteSeries : series;
+  const trades = extractTrades(used, skipped);
   const { is, oos, splitAt } = timeSplit(trades);
   const qIs = isImpliedQ(is);
   const unitIs = is.length ? is.reduce((a, t) => a + t.unitPnl, 0) / is.length : 0;
@@ -631,6 +661,11 @@ export function runFavoriteLongshot(
   }));
 
   let reason = walk.reason;
+  if (tapeLevel === "1m") {
+    reason += ` 主带 1 分钟中间价，${used.length}/${series.length} 条。`;
+  } else {
+    reason += ` 1 分钟序列 ${minuteSeries.length}，不足 ${MIN_IS}，本轮仍用 12h。`;
+  }
   if (splitUsable && isBestK != null && robustK != null && isBestK !== robustK) {
     reason += ` 单次切分的样本内最优 k=${kLabel(isBestK)} 不作数。`;
   }
@@ -651,13 +686,14 @@ export function runFavoriteLongshot(
       kGrid,
       isFrac: IS_FRAC,
       bankroll0,
-      entry: "首 14 天、去掉第一根 K 后首次落入 20¢/80¢ 分箱",
-      tape: "主带：CLOB 12h 中间价。对照：Data API taker 成交价（不是盘口）。",
+      entry: "首 14 天、去掉第一根 1 分钟 K 后首次落入 20¢/80¢ 分箱",
+      tape: "主带：CLOB 1 分钟中间价。对照：Data API taker 成交价（不是盘口）。",
+      tapeLevel,
       swept: "Kelly 乘数 k",
       locked: [
         "分箱 20¢ / 80¢",
         "每市场一笔",
-        "中间价或成交价 + taker 费",
+        "1 分钟中间价 + taker 费",
         "按入场自然月滚动，当月 q 只用此前月份",
         "日历月连续；空月按开盘日补采集，补不上才记 0 笔",
         "k 不在当月重估",
@@ -666,6 +702,8 @@ export function runFavoriteLongshot(
       ],
     },
     seriesN: series.length,
+    tapeN: used.length,
+    minuteN: minuteSeries.length,
     tradeN: trades.length,
     skipped,
     isN: is.length,

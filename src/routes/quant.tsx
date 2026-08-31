@@ -223,12 +223,12 @@ function BacktestPanel({
         <div>
           <h2 className="text-lg font-semibold tracking-tight">热门长尾反转 · 按月回测</h2>
           <p className="mt-1 max-w-2xl text-sm leading-relaxed text-muted">
-            先验锁死 20¢/80¢。主带是 12h 中间价，成交打印只作对照。
+            先验锁死 20¢/80¢。主带是 1 分钟中间价，成交打印只作对照。
             q 与 k 按板块单独估，混合样本不作结论。
           </p>
         </div>
         <Button onClick={() => void run()} disabled={busy}>
-          {busy ? "采集并回测中…" : report ? "补成交级并按月回测" : "采集已结算盘并按月回测"}
+          {busy ? "采集并回测中…" : report ? "升级到 1 分钟并回测" : "采集已结算盘并按月回测"}
         </Button>
       </div>
       {err ? <p className="text-sm text-danger">{err}</p> : null}
@@ -236,7 +236,7 @@ function BacktestPanel({
       {!report ? (
         <Card>
           <p className="text-sm leading-relaxed text-muted">
-            还没有跑过。会拉已结算市场前 14 天的 12h 中间价，并尽量补 taker 成交打印。按板块分开估 k。
+            还没有跑过。会拉已结算市场前 14 天的 1 分钟中间价。
           </p>
         </Card>
       ) : (
@@ -319,7 +319,11 @@ function ReportView({ report, notes }: { report: BacktestReport; notes: string }
       </Card>
 
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-        <Kpi label="行情级别" value="12h 中间价" hint="已结算盘官方最细档" />
+        <Kpi
+          label="行情级别"
+          value={report.protocol.tapeLevel === "1m" ? "1 分钟中间价" : "12h 中间价"}
+          hint={`${report.minuteN ?? 0}/${report.seriesN} 已升到 1m`}
+        />
         <Kpi
           label="成交打印"
           value={printTape ? `${printTape.tradeN} 笔` : "未采"}
@@ -400,10 +404,10 @@ function ReportView({ report, notes }: { report: BacktestReport; notes: string }
 
       {printTape ? (
         <Card>
-          <h3 className="text-sm font-medium">12h 中间价 vs 成交打印</h3>
+          <h3 className="text-sm font-medium">1 分钟中间价 vs 成交打印</h3>
           <p className="mt-1 text-sm leading-relaxed text-muted">
-            同一协议、同一 20¢/80¢。成交级是 taker 成交价，不是盘口。
-            12h 等权 {cents(walk?.unitAfterFirst ?? 0)}，成交级等权 {cents(printTape.walk.unitAfterFirst)}，
+            同一协议、同一 20¢/80¢。1 分钟是 CLOB mid，成交级是 taker 成交价，都不是盘口。
+            主带等权 {cents(walk?.unitAfterFirst ?? 0)}，成交级等权 {cents(printTape.walk.unitAfterFirst)}，
             成交级稳健 k={printK}。
           </p>
         </Card>
@@ -541,7 +545,7 @@ function ReportView({ report, notes }: { report: BacktestReport; notes: string }
               <li key={x}>{x}</li>
             ))}
             <li>跳过 5m/15m 加密短周期</li>
-            <li>已结算盘口历史只有 ≥12 小时一根</li>
+            <li>主带 1 分钟中间价；未升级的库存暂用 12h</li>
           </ul>
         </Card>
         <Card>
