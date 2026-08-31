@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { familiesFromBoard } from "./bt-viz.ts";
+import { familiesFromBoard, monthGrid } from "./bt-viz.ts";
 import { emptyPmxtReport } from "./pmxt.ts";
 
 describe("bt-viz", () => {
@@ -19,5 +19,17 @@ describe("bt-viz", () => {
     assert.equal(rows.length, 1);
     assert.equal(rows[0].verdict, "thin");
     assert.equal(rows[0].n, 12);
+  });
+
+  it("fills calendar months including holes", () => {
+    const px = emptyPmxtReport("x");
+    px.pairN = 2;
+    px.makerSameMean = 0.001;
+    px.makerDelayMean = 0.002;
+    px.makerSurvive = 1;
+    px.sampleHour = "2026-02-21T16";
+    const { months, lookup } = monthGrid(familiesFromBoard({ pmxt: px }));
+    assert.ok(months.includes("2026-02"));
+    assert.equal(lookup.pmxt["2026-02"]?.n, 2);
   });
 });

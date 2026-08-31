@@ -20,7 +20,7 @@ export type FamilyViz = {
   delayLabel: string;
   verdict: VizVerdict;
   note: string;
-  months: Array<{ month: string; delay: number; n: number }>;
+  months: Array<{ month: string; delay: number; same: number; n: number }>;
 };
 
 export type BacktestBoardLite = {
@@ -51,7 +51,7 @@ export function familiesFromBoard(bt: BacktestBoardLite): FamilyViz[] {
       note: ls.reason.slice(0, 72),
       months: ls.walk.months
         .filter((m) => m.traded)
-        .map((m) => ({ month: m.month, delay: m.unitMean, n: m.n })),
+        .map((m) => ({ month: m.month, delay: m.unitMean, same: m.unitMean, n: m.n })),
     });
   }
   const cp = bt.complement;
@@ -69,7 +69,7 @@ export function familiesFromBoard(bt: BacktestBoardLite): FamilyViz[] {
       delayLabel: "60 秒后",
       verdict: cp.liveDelayMean <= 0 ? "falsified" : "watch",
       note: cp.reason.slice(0, 72),
-      months: cp.months.map((m) => ({ month: m.month, delay: m.delayMean, n: m.liveN })),
+      months: cp.months.map((m) => ({ month: m.month, delay: m.delayMean, same: m.sameMean, n: m.liveN })),
     });
   }
   const wx = bt.nowcast;
@@ -87,7 +87,7 @@ export function familiesFromBoard(bt: BacktestBoardLite): FamilyViz[] {
       delayLabel: "60 秒后",
       verdict: wx.tradable ? "watch" : wx.tradeN >= 12 && wx.delayMean > 0 ? "watch" : "thin",
       note: wx.reason.slice(0, 72),
-      months: wx.months.map((m) => ({ month: m.month, delay: m.delayMean, n: m.n })),
+      months: wx.months.map((m) => ({ month: m.month, delay: m.delayMean, same: m.sameMean, n: m.n })),
     });
   }
   const ld = bt.ladder;
@@ -105,7 +105,7 @@ export function familiesFromBoard(bt: BacktestBoardLite): FamilyViz[] {
       delayLabel: "60 秒后",
       verdict: ld.months.filter((m) => m.n > 0).length < 3 ? "thin" : ld.delayMean > 0 ? "watch" : "falsified",
       note: ld.reason.slice(0, 72),
-      months: ld.months.map((m) => ({ month: m.month, delay: m.delayMean, n: m.n })),
+      months: ld.months.map((m) => ({ month: m.month, delay: m.delayMean, same: m.sameMean, n: m.n })),
     });
   }
   const nr = bt.negrisk;
@@ -123,7 +123,7 @@ export function familiesFromBoard(bt: BacktestBoardLite): FamilyViz[] {
       delayLabel: "60 秒后",
       verdict: nr.tradeN < 8 ? "thin" : nr.delayMean <= 0 ? "falsified" : "watch",
       note: nr.reason.slice(0, 72),
-      months: nr.months.map((m) => ({ month: m.month, delay: m.delayMean, n: m.n })),
+      months: nr.months.map((m) => ({ month: m.month, delay: m.delayMean, same: m.sameMean, n: m.n })),
     });
   }
   const px = bt.pmxt;
@@ -142,7 +142,7 @@ export function familiesFromBoard(bt: BacktestBoardLite): FamilyViz[] {
       verdict: "thin",
       note: px.reason.slice(0, 72),
       months: px.sampleHour
-        ? [{ month: px.sampleHour.slice(0, 7), delay: px.makerDelayMean, n: px.pairN }]
+        ? [{ month: px.sampleHour.slice(0, 7), delay: px.makerDelayMean, same: px.makerSameMean, n: px.pairN }]
         : [],
     });
   }
@@ -160,3 +160,50 @@ export const VERDICT_TONE: Record<VizVerdict, string> = {
   watch: "text-warn",
   thin: "text-muted",
 };
+
+export type MonthCell = { n: number; delay: number; same: number };
+
+export function calendarMonths(rows: FamilyViz[]): string[] {
+  const keys: string[] = [];
+  for (const r of rows) for (const m of r.months) keys.push(m.month);
+  keys.sort();
+  if (!keys.length) return [];
+  const start = keys[0];
+  const end = keys[keys.length - 1];
+  const [ys, ms] = start.split("-").map(Number);
+  const [ye, me] = end.split("-").map(Number);
+  const out: string[] = [];
+  let y = ys;
+  let m = ms;
+  while (y < ye || (y === ye && m <= me)) {
+    out.push(`${y}-${String(m).padStart(2, "0")}`);
+    m += 1;
+    if (m > 12) {
+      m = 1;
+      y += 1;
+    }
+  }
+  return out;
+}
+
+export function monthGrid(rows: FamilyViz[]): {
+  months: string[];
+  recent: string[];
+  lookup: Record<string, Record<string, MonthCell>>;
+} {
+  const months = calendarMonths(rows);
+  const recent = months.slice(-4);
+  const lookup: Record<string, Record<string, MonthCell>> = {};
+  for (const r of rows) {
+    lookup[r.id] = {};
+    for (const m of r.months) {
+      lookup[r.id][m.month] = { n: m.n, delay: m.delay, same: m.same };
+    }
+  }
+  return { months, recent, lookup };
+}
+
+export function formatMonth(ym: string): string {
+  if (ym.length < 7) return ym;
+  return `${ym.slice(2, 4)}-${ym.slice(5, 7)}`;
+}
