@@ -245,7 +245,7 @@ function BacktestPanel({
           <h2 className="text-lg font-semibold tracking-tight">热门长尾反转 · 按月回测</h2>
           <p className="mt-1 max-w-2xl text-sm leading-relaxed text-muted">
             先验锁死 20¢/80¢。主带是 1 分钟中间价，成交打印只作对照。
-            q 与 k 按板块单独估，混合样本不作结论。金融/体育是目前唯一 k 为正的账本，加样本验证，不改分箱。
+            q 与 k 按板块单独估，混合样本不作结论。金融是目前唯一 k 为正的账本，加样本只验证这一本，不改 20¢/80¢。
           </p>
         </div>
         <div className="flex flex-col gap-2 sm:items-end">
@@ -254,7 +254,7 @@ function BacktestPanel({
           </Button>
           {report ? (
             <Button variant="secondary" onClick={() => void runFocus()} disabled={busy}>
-              {busy ? "采集并回测中…" : "加金融/体育样本"}
+              {busy ? "采集并回测中…" : "加金融样本"}
             </Button>
           ) : null}
         </div>
@@ -574,6 +574,22 @@ function ReportView({ report, notes }: { report: BacktestReport; notes: string }
         : kLabel(printTape.walk.robustK);
   const liveCats = cats.filter((c) => c.walk.usable && (c.walk.robustK ?? 0) > 0);
   const liveCatN = liveCats.length;
+  const finance = cats.find((c) => c.category === "finance") ?? null;
+  const financeK =
+    finance == null || finance.walk.robustK == null
+      ? "—"
+      : finance.walk.robustK === 0
+        ? "0 空仓"
+        : kLabel(finance.walk.robustK);
+  const financeChart = (finance?.walk.months ?? []).map((m) => ({
+    month: m.month.slice(2),
+    等权: Number((m.unitMean * 100).toFixed(2)),
+    笔数: m.n,
+  }));
+  const financeEquity = (finance?.walk.equity ?? []).map((p) => ({
+    month: p.month.slice(2),
+    bankroll: Number(p.bankroll.toFixed(2)),
+  }));
 
   return (
     <div className="min-w-0 space-y-4">
@@ -608,9 +624,109 @@ function ReportView({ report, notes }: { report: BacktestReport; notes: string }
             {liveCats
               .map((c) => `${CATEGORY_LABEL[c.category] ?? c.category} k=${kLabel(c.walk.robustK as number)} · ${c.n} 笔 · ${c.walk.tradedMonths} 个月`)
               .join("；")}
-            。加金融/体育样本是为了看 k 会不会在更大 n 上塌掉，不是把混盘改成它们的 k。
+            。加金融样本是为了看 k 会不会在更大 n 上塌掉，不是把混盘改成它的 k。
           </p>
         </Card>
+      ) : null}
+
+      {finance ? (
+        <div className="min-w-0 space-y-4">
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+            <Kpi label="金融稳健 k" value={financeK} hint="只在金融账本上估" />
+            <Kpi
+              label="金融滚动等权"
+              value={cents(finance.walk.unitAfterFirst)}
+              hint="去掉该板块无先验的首月"
+            />
+            <Kpi
+              label="金融笔数"
+              value={`${finance.n}`}
+              hint={`${finance.longshotN} 尾 / ${finance.favoriteN} 热`}
+            />
+            <Kpi
+              label="金融成交月"
+              value={`${finance.walk.tradedMonths}`}
+              hint={`日历月 ${finance.walk.months.length}`}
+            />
+          </div>
+          <div className="grid gap-4 lg:grid-cols-2">
+            <Card>
+              <h3 className="text-sm font-medium">候选账本 · 金融每月等权</h3>
+              <p className="mt-1 text-xs text-subtle">空月仍留在轴上。这不是混盘。</p>
+              <div className="mt-3 h-56">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={financeChart} barSize={10}>
+                    <CartesianGrid stroke="#243040" vertical={false} />
+                    <XAxis dataKey="month" tick={{ fill: "#8b97a6", fontSize: 11 }} axisLine={false} tickLine={false} />
+                    <YAxis tick={{ fill: "#8b97a6", fontSize: 12 }} axisLine={false} tickLine={false} unit="¢" />
+                    <Tooltip contentStyle={{ background: "#171d27", border: "1px solid #243040", fontSize: 12 }} />
+                    <Bar dataKey="等权" fill="#5eead4" radius={4} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </Card>
+            <Card>
+              <h3 className="text-sm font-medium">金融滚动权益 · 稳健 k</h3>
+              <p className="mt-1 text-xs text-subtle">{finance.walk.reason}</p>
+              <div className="mt-3 h-56">
+                <ResponsiveContainer width="100%" height="100%">
+                  <LineChart data={financeEquity}>
+                    <CartesianGrid stroke="#243040" vertical={false} />
+                    <XAxis dataKey="month" tick={{ fill: "#8b97a6", fontSize: 11 }} axisLine={false} tickLine={false} />
+                    <YAxis tick={{ fill: "#8b97a6", fontSize: 12 }} axisLine={false} tickLine={false} />
+                    <Tooltip contentStyle={{ background: "#171d27", border: "1px solid #243040", fontSize: 12 }} />
+                    <Line type="monotone" dataKey="bankroll" stroke="#5eead4" strokeWidth={2} dot={false} />
+                  </LineChart>
+                </ResponsiveContainer>
+              </div>
+            </Card>
+          </div>
+          <div className="overflow-x-auto rounded-xl border border-border">
+            <table className="w-full min-w-[640px] text-left text-xs">
+              <thead className="bg-elevated text-subtle">
+                <tr>
+                  <th className="px-3 py-3 font-medium">金融月份</th>
+                  <th className="px-3 py-3 font-medium">笔数</th>
+                  <th className="px-3 py-3 font-medium">命中</th>
+                  <th className="px-3 py-3 font-medium">等权</th>
+                  <th className="px-3 py-3 font-medium">先验</th>
+                  {kLabels.map((lab) => (
+                    <th key={`f-${lab}`} className="px-3 py-3 font-medium">
+                      k={lab}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {finance.walk.months.map((m) => (
+                  <tr key={`fin-${m.month}`} className="border-t border-border">
+                    <td className="px-3 py-2 font-mono tabular-nums">{m.month}</td>
+                    <td className="px-3 py-2 font-mono tabular-nums">{m.n}</td>
+                    <td className="px-3 py-2 font-mono tabular-nums">
+                      {m.n === 0 ? "—" : `${((m.hitRate ?? 0) * 100).toFixed(0)}%`}
+                    </td>
+                    <td
+                      className={`px-3 py-2 font-mono tabular-nums ${m.n === 0 ? "text-subtle" : m.unitMean < 0 ? "text-danger" : "text-ok"}`}
+                    >
+                      {m.n === 0 ? "—" : cents(m.unitMean)}
+                    </td>
+                    <td className="px-3 py-2 text-subtle">
+                      {m.n === 0 ? "无成交" : m.traded ? `前 ${m.priorN} 笔` : "先验不足"}
+                    </td>
+                    {m.kRet.map((v, i) => (
+                      <td
+                        key={`fin-${m.month}-${kLabels[i]}`}
+                        className={`px-3 py-2 font-mono tabular-nums ${!m.traded ? "text-subtle" : v < 0 ? "text-danger" : ""}`}
+                      >
+                        {m.n === 0 ? "0" : m.traded ? pct(v) : "—"}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
       ) : null}
 
       <Card className={report.usable && (report.robustK ?? 0) > 0 ? "border-accent/40" : "border-warn/40"}>

@@ -75,7 +75,9 @@ function categoryOf(title: string): string {
   if (/\bnfl\b|\bnba\b|soccer|mlb|ufc|esports|finals|premier|world cup|nhl|ncaa|fifa/.test(blob)) {
     return "sports";
   }
-  if (/fed|fomc|finance|econom|recession|rate|gdp|inflation/.test(blob)) return "finance";
+  if (/fed|fomc|finance|econom|recession|rate|gdp|inflation|cpi|pce|payroll|unemployment|powell|treasury|nasdaq|s&p|yield|jobs report/.test(blob)) {
+    return "finance";
+  }
   if (/politic|election|president|nominate|trump|harris|inaugurat|senate|governor/.test(blob)) {
     return "politics";
   }
@@ -266,7 +268,20 @@ async function harvestResolved(): Promise<{ added: number; focus: string[] }> {
   return { added: inserted, focus };
 }
 
-const FOCUS_CATS = new Set(["finance", "sports"]);
+const FOCUS_CATS = new Set(["finance"]);
+const FINANCE_TAG_IDS = ["101800", "100201", "102000"];
+
+function gammaFinanceTagUrls(): string[] {
+  const urls: string[] = [];
+  for (const id of FINANCE_TAG_IDS) {
+    for (const offset of [0, 50, 100, 150, 200, 250, 300, 350]) {
+      urls.push(
+        `https://gamma-api.polymarket.com/markets?closed=true&limit=50&offset=${offset}&order=volumeNum&ascending=false&tag_id=${id}`,
+      );
+    }
+  }
+  return urls;
+}
 
 async function harvestFocusCategories(): Promise<{ added: number; finance: number; sports: number }> {
   await ensureTapeColumns();
@@ -275,7 +290,10 @@ async function harvestFocusCategories(): Promise<{ added: number; finance: numbe
   const have = new Set(existing.map((r) => r.tokenId));
   const now = monthKey(Math.floor(Date.now() / 1000));
   const months = monthSpan("2023-09", now);
-  const markets = await fetchMarketPages(gammaClosedMonthUrls(months, true));
+  const markets = await fetchMarketPages([
+    ...gammaFinanceTagUrls(),
+    ...gammaClosedMonthUrls(months, true),
+  ]);
   const jobs: Array<{
     token: string;
     noToken?: string;
@@ -303,7 +321,7 @@ async function harvestFocusCategories(): Promise<{ added: number; finance: numbe
     const closed = parseTs(m.closedTime) ?? parseTs(m.endDate);
     if (!created || !closed || closed - created < 3 * 86400) continue;
     const volume = Number(m.volumeNum ?? m.volume ?? 0) || 0;
-    if (volume < 400) continue;
+    if (volume < 150) continue;
     jobs.push({
       token: tokens[0],
       noToken: tokens[1],
@@ -318,7 +336,7 @@ async function harvestFocusCategories(): Promise<{ added: number; finance: numbe
   }
 
   jobs.sort((a, b) => b.volume - a.volume);
-  const cap = jobs.slice(0, 80);
+  const cap = jobs.slice(0, 100);
   let inserted = 0;
   let finance = 0;
   let sports = 0;
@@ -328,31 +346,21 @@ async function harvestFocusCategories(): Promise<{ added: number; finance: numbe
     const parts = await Promise.allSettled(
       slice.map(async (job) => {
         const yes = await loadHistory(job.token, job.created, job.closed);
-        let noToken = job.noToken && job.noToken !== job.token ? job.noToken : null;
-        if (!noToken) noToken = await lookupNoToken(job.conditionId, job.token);
-        const no =
-          noToken && noToken !== job.token
-            ? await loadHistory(noToken, job.created, job.closed)
-            : { points: [] as PricePoint[], minute: false };
-        return { job, yes, noToken, no };
+        return { job, yes };
       }),
     );
     for (const p of parts) {
       if (p.status !== "fulfilled") continue;
-      const { job, yes, noToken, no } = p.value;
+      const { job, yes } = p.value;
       if (!yes.minute || yes.points.length < 2) continue;
-      const keepNo = Boolean(noToken) && no.minute && no.points.length >= 2;
       const yesJson = JSON.stringify(yes.points);
-      const noJson = JSON.stringify(keepNo ? no.points : []);
       await sql`
         insert into bt_series (
           token_id, condition_id, question, category, resolved, volume,
-          created_ts, closed_ts, n_points, points_json, bar_sec,
-          no_token_id, no_points_json, n_no_points
+          created_ts, closed_ts, n_points, points_json, bar_sec
         ) values (
           ${job.token}, ${job.conditionId}, ${job.question}, ${job.category}, ${job.resolved},
-          ${job.volume}, ${job.created}, ${job.closed}, ${yes.points.length}, ${yesJson}, 60,
-          ${keepNo ? noToken : null}, ${noJson}, ${keepNo ? no.points.length : 0}
+          ${job.volume}, ${job.created}, ${job.closed}, ${yes.points.length}, ${yesJson}, 60
         )
         on conflict (token_id) do nothing
       `;
@@ -808,7 +816,7 @@ async function runFocusNow(): Promise<BacktestBoard> {
   const series = await loadSeries();
   const report = runFavoriteLongshot(series);
   const complement = runComplement(series);
-  const notes = `加金融 ${finance} / 体育 ${sports}（新序列 ${added}）。库存 ${series.length}。20¢/80¢ 不改，只验证这两个板块的 k。`;
+  const notes = `加金融 ${finance}（新序列 ${added}，体育 ${sports}）。库存 ${series.length}。20¢/80¢ 不改，只验证金融账本的 k。`;
   await persistRun(report, notes);
   await persistComplement(complement, notes);
   return readBoard();
