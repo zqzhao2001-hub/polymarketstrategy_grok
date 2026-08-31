@@ -33,8 +33,7 @@ import type { NowcastReport } from "@/lib/quant/weather-bt";
 import type { NegRiskReport } from "@/lib/quant/negrisk";
 import type { LadderReport } from "@/lib/quant/ladder-bt";
 import { LAB_QUEUE } from "@/lib/quant/lab-queue";
-import { BacktestCorner, BacktestOverview } from "@/components/bt-overview";
-import { familiesFromBoard } from "@/lib/quant/bt-viz";
+import { BacktestOverview } from "@/components/bt-overview";
 
 export const Route = createFileRoute("/quant")({
   loader: async () => {
@@ -57,7 +56,6 @@ function cents(n: number) {
 function QuantPage() {
   const { rows, bt } = Route.useLoaderData();
   const top = rows[0];
-  const fam = familiesFromBoard(bt);
   const radar = DIMS.map((d) => ({
     dim: d.label,
     v: top?.scores[d.key] ?? 0,
@@ -65,20 +63,17 @@ function QuantPage() {
 
   return (
     <div className="space-y-8">
-      <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
-        <header>
-          <p className="text-xs uppercase tracking-[0.18em] text-subtle">
-            Scoring · prediction markets
-          </p>
-          <h1 className="mt-1 text-3xl font-semibold tracking-tight">回测与评测</h1>
-          <p className="mt-2 max-w-xl text-sm leading-relaxed text-muted">
-            右上角是已跑完的回测。下面按月摊开，再往下是各家细表。不下单。
-          </p>
-        </header>
-        <BacktestCorner families={fam} />
-      </div>
+      <header>
+        <p className="text-xs uppercase tracking-[0.18em] text-subtle">
+          Scoring · prediction markets
+        </p>
+        <h1 className="mt-1 text-3xl font-semibold tracking-tight">回测</h1>
+        <p className="mt-2 max-w-xl text-sm leading-relaxed text-muted">
+          已经跑过的回测按月摊开。下面是各家细表。不下单。
+        </p>
+      </header>
 
-      <BacktestOverview board={bt} mode="hash" chrome="body" />
+      <BacktestOverview board={bt} mode="hash" />
 
       <LabQueue
         longshot={bt.report}

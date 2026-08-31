@@ -10,27 +10,20 @@ import {
 } from "recharts";
 import { getDashboard } from "@/lib/server/orbit";
 import { getPaperBook } from "@/lib/server/paper";
-import { getBtOverview } from "@/lib/server/backtest";
-import type { FamilyViz } from "@/lib/quant/bt-viz";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
-import { BacktestCorner, BacktestOverview } from "@/components/bt-overview";
 import { CATEGORY_LABEL, FAMILY_LABEL, STATUS_LABEL, STATUS_TONE } from "@/lib/labels";
 
 export const Route = createFileRoute("/")({
   loader: async () => {
-    const [dash, paper, overview] = await Promise.all([
-      getDashboard(),
-      getPaperBook(),
-      getBtOverview().catch((): FamilyViz[] => []),
-    ]);
-    return { ...dash, paper, overview };
+    const [dash, paper] = await Promise.all([getDashboard(), getPaperBook()]);
+    return { ...dash, paper };
   },
   component: Home,
 });
 
 function Home() {
-  const { strategies, events, byCategory, byStatus, byFamily, paper, harvest, overview } =
+  const { strategies, events, byCategory, byStatus, byFamily, paper, harvest } =
     Route.useLoaderData();
 
   const queued = strategies.filter((s) => s.status === "queued_backtest").length;
@@ -43,28 +36,25 @@ function Home() {
 
   return (
     <div className="space-y-8">
-      <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
-        <header>
-          <p className="text-xs uppercase tracking-[0.18em] text-subtle">
-            Polymarket · Production research
-          </p>
-          <h1 className="mt-1 text-3xl font-semibold tracking-tight md:text-4xl">
-            策略指挥台
-          </h1>
-          <p className="mt-2 max-w-xl text-sm leading-relaxed text-muted">
-            按月检索 GitHub / X / 论文，去掉 SEO 空壳后再入库。前端展示，不直接实盘。
-          </p>
-          <p className="mt-4 flex flex-wrap gap-x-4 gap-y-2">
-            <Link to="/arb" className="text-sm text-accent hover:opacity-80">
-              套利台：活盘扫描 + 回测带采集 →
-            </Link>
-            <Link to="/quant" className="text-sm text-accent hover:opacity-80">
-              评测细表 →
-            </Link>
-          </p>
-        </header>
-        <BacktestCorner families={overview} />
-      </div>
+      <header>
+        <p className="text-xs uppercase tracking-[0.18em] text-subtle">
+          Polymarket · Production research
+        </p>
+        <h1 className="mt-1 text-3xl font-semibold tracking-tight md:text-4xl">
+          策略指挥台
+        </h1>
+        <p className="mt-2 max-w-xl text-sm leading-relaxed text-muted">
+          按月检索 GitHub / X / 论文，去掉 SEO 空壳后再入库。前端展示，不直接实盘。
+        </p>
+        <p className="mt-4 flex flex-wrap gap-x-4 gap-y-2">
+          <Link to="/arb" className="text-sm text-accent hover:opacity-80">
+            套利台：活盘扫描 + 回测带采集 →
+          </Link>
+          <Link to="/quant" className="text-sm text-accent hover:opacity-80">
+            回测细表 →
+          </Link>
+        </p>
+      </header>
 
       <section className="grid grid-cols-2 gap-3 md:grid-cols-4">
         <Kpi label="策略总数" value={strategies.length} />
@@ -72,8 +62,6 @@ function Home() {
         <Kpi label="去壳入库" value={keptTotal} hint={`${scannedTotal} 扫描`} />
         <Kpi label="模拟现金" value={`$${(paper.cashCents / 100).toFixed(0)}`} hint="Paper 账本" />
       </section>
-
-      <BacktestOverview families={overview} mode="page" chrome="body" />
 
       <section className="grid gap-4 lg:grid-cols-5">
         <Card className="lg:col-span-3">
@@ -183,7 +171,7 @@ function Home() {
         <div className="mb-3 flex items-end justify-between">
           <h2 className="text-sm font-medium">优先队列</h2>
           <Link to="/quant" className="text-xs text-accent hover:opacity-80">
-            量化评测
+            回测
           </Link>
         </div>
         <div className="overflow-x-auto rounded-xl border border-border">
