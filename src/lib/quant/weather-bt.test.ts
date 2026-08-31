@@ -60,6 +60,13 @@ describe("parseWxBucket", () => {
     assert.equal(hi?.kind, "or_above");
     assert.equal(hi?.lo, cToWholeF(32));
   });
+
+  it("reads London exact °C buckets", () => {
+    const x = parseWxBucket("Will the highest temperature in London be 18°C on August 30?");
+    assert.equal(x?.kind, "exact");
+    assert.equal(x?.lo, cToWholeF(18));
+    assert.equal(x?.hi, cToWholeF(18));
+  });
 });
 
 describe("zone midnight", () => {
@@ -180,6 +187,36 @@ describe("extractNowcast", () => {
     ]);
     assert.equal(trades.length, 1);
     assert.equal(trades[0].bin, "dead");
+  });
+
+  it("dead-buckets exact °C when max already passed", () => {
+    const trades = extractNowcast([
+      wx({
+        id: "c-exact",
+        q: "Will the highest temperature in London be 18°C on August 30?",
+        y: 1,
+        city: "London",
+        tz: "Europe/London",
+        yes: [
+          { t: t0 - 60, p: 0.2 },
+          { t: t0, p: 0.16 },
+        ],
+        no: [
+          { t: t0 - 60, p: 0.79 },
+          { t: t0, p: 0.83 },
+          { t: t0 + 60, p: 0.91 },
+        ],
+        obs: [
+          { t: t0 - 3600, p: 60 },
+          { t: t0, p: 70 },
+        ],
+        created: t0 - 7200,
+        closed: t0 + 10 * 3600,
+      }),
+    ]);
+    assert.equal(trades.length, 1);
+    assert.equal(trades[0].bin, "dead");
+    assert.equal(trades[0].city, "London");
   });
 
   it("skips weather in favorite-longshot", () => {

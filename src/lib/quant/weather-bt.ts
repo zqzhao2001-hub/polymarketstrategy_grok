@@ -116,6 +116,13 @@ export function parseWxBucket(question: string): WxBucket | null {
     const hi = unit === "C" ? cToWholeF(b) : b;
     return { kind: "between", lo: Math.min(lo, hi), hi: Math.max(lo, hi), unit };
   }
+  const exact = question.match(/\bbe (\d+)\s*°\s*([CF])\b/i);
+  if (exact) {
+    const n = Number(exact[1]);
+    const unit = exact[2].toUpperCase() as "F" | "C";
+    const f = unit === "C" ? cToWholeF(n) : n;
+    return { kind: "exact", lo: f, hi: f, unit };
+  }
   return null;
 }
 
@@ -218,7 +225,7 @@ export function extractNowcast(series: BtSeries[], skipped?: Record<string, numb
       continue;
     }
     const bucket = parseWxBucket(s.question);
-    if (!bucket || bucket.kind === "exact") {
+    if (!bucket) {
       bump("not_tail");
       continue;
     }
@@ -283,7 +290,10 @@ export function extractNowcast(series: BtSeries[], skipped?: Record<string, numb
         break;
       }
 
-      if ((bucket.kind === "or_below" || bucket.kind === "between") && runMax > bucket.hi) {
+      if (
+        (bucket.kind === "or_below" || bucket.kind === "between" || bucket.kind === "exact") &&
+        runMax > bucket.hi
+      ) {
         const px = lastAtOrBefore(no, ob.t);
         if (!px) {
           bump("no_no_leg");
@@ -427,7 +437,7 @@ export function runNowcast(series: BtSeries[]): NowcastReport {
       obs: "IEM ASOS hourly, station local day, whole °F",
       swept: "nothing",
       locked: [
-        "or higher 锁仓 / or below 死档，不扫 3¢",
+        "or higher 锁仓 / or below · between · 整 °C 死档，不扫 3¢",
         "q = 1 − 3% 站误差 − 时钟误差，与纸面内核同一套",
         "死档买 NO 必须用真实 NO 中间价",
         "第一根合格 METAR，规模 1 份",

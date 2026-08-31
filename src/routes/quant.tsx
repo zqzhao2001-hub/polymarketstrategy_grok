@@ -629,6 +629,13 @@ function WeatherPanel({
               扫过 {report.protocol.swept}
               {report.worstMonthKey ? ` · 最差月 ${report.worstMonthKey} ${cents(report.worstMonth ?? 0)}` : ""}
             </p>
+            {report.skipped && Object.keys(report.skipped).length ? (
+              <p className="mt-1 text-xs text-subtle">
+                跳过 {Object.entries(report.skipped)
+                  .map(([k, n]) => `${k} ${n}`)
+                  .join(" · ")}
+              </p>
+            ) : null}
           </Card>
 
           <div className="grid gap-4 lg:grid-cols-2">

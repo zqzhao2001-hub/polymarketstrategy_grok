@@ -879,7 +879,7 @@ async function harvestWeather(): Promise<{
   }> = [];
 
   for (const book of WX_BOOKS) {
-    for (const offset of [0, 20, 40, 60]) {
+    for (const offset of [0, 20, 40, 60, 80, 100, 120, 140, 160, 180]) {
       let events: WxEvent[] = [];
       try {
         const raw = await fetchJson(
@@ -899,7 +899,7 @@ async function harvestWeather(): Promise<{
         for (const m of ev.markets ?? []) {
           const q = String(m.question ?? "");
           const bucket = parseWxBucket(q);
-          if (!bucket || bucket.kind === "exact") continue;
+          if (!bucket) continue;
           const prices = jsonArr(m.outcomePrices).map(Number).filter((n) => Number.isFinite(n));
           if (prices.length < 2) continue;
           const y: 0 | 1 | null = prices[0] >= 0.98 ? 1 : prices[0] <= 0.02 ? 0 : null;
@@ -931,8 +931,9 @@ async function harvestWeather(): Promise<{
     }
   }
 
-  jobs.sort((a, b) => a.closed - b.closed);
-  const cap = jobs.slice(0, 160);
+  const older = jobs.filter((j) => j.ymd < "2026-07-01");
+  const newer = jobs.filter((j) => j.ymd >= "2026-07-01");
+  const cap = [...older, ...newer].slice(0, 180);
   let inserted = 0;
   const byCity: Record<string, number> = {};
   const chunk = 8;
