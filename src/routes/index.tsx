@@ -51,7 +51,7 @@ function Home() {
             套利台：活盘扫描 + 回测带采集 →
           </Link>
           <Link to="/quant" className="text-sm text-accent hover:opacity-80">
-            评测：热门长尾反转仓位比重 →
+            评测：12h 中间价 · 按板块拆 k →
           </Link>
         </p>
       </header>

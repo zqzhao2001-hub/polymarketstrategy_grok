@@ -14,6 +14,7 @@ import {
   simulate,
   timeSplit,
   utcMonthEndIso,
+  walkByCategory,
   walkForwardMonthly,
   type BtSeries,
   type KRow,
@@ -287,6 +288,32 @@ describe("monthly walk-forward", () => {
     assert.equal(prevMonthKey("2024-01"), "2023-12");
     assert.equal(utcMonthEndIso("2024-02"), "2024-02-29T23:59:59Z");
     assert.deepEqual(focusHarvestMonths(["2024-03", "2024-04"]), ["2024-02", "2024-03", "2024-04"]);
+  });
+
+  it("estimates q inside a category, not from mixed tape", () => {
+    const tape = [
+      ...Array.from({ length: 12 }, (_, i) =>
+        series({ id: `p${i}`, t: jan + i * 3600, p: 0.1, y: 1, category: "politics" }),
+      ),
+      ...Array.from({ length: 12 }, (_, i) =>
+        series({ id: `c${i}`, t: feb + i * 3600, p: 0.1, y: 0, category: "crypto" }),
+      ),
+      ...Array.from({ length: 8 }, (_, i) =>
+        series({ id: `d${i}`, t: mar + i * 3600, p: 0.1, y: 1, category: "crypto" }),
+      ),
+    ];
+    const cats = walkByCategory(extractTrades(tape));
+    const crypto = cats.find((c) => c.category === "crypto");
+    assert.ok(crypto);
+    const marRow = crypto.walk.months.find((m) => m.month === "2024-03");
+    assert.ok(marRow);
+    assert.ok(marRow.qNo != null && marRow.qNo > 0.99);
+    const politics = cats.find((c) => c.category === "politics");
+    assert.ok(politics);
+    assert.equal(
+      politics.walk.months.some((m) => m.month === "2024-03"),
+      false,
+    );
   });
 
   it("path-best k is not automatically the robust k", () => {

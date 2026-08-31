@@ -218,17 +218,17 @@ function BacktestPanel({
   }
 
   return (
-    <section id="backtest" className="space-y-4">
+    <section id="backtest" className="min-w-0 space-y-4">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <h2 className="text-lg font-semibold tracking-tight">热门长尾反转 · 按月回测</h2>
           <p className="mt-1 max-w-2xl text-sm leading-relaxed text-muted">
-            先验锁死 20¢/80¢。按入场自然月滚动，首月到末月连续。
-            空月按开盘日补采集，补不上才记 0 笔。当月 q 只用此前月份。稳健 k 看最差有成交月。
+            先验锁死 20¢/80¢。主带是 12h 中间价，成交打印只作对照。
+            q 与 k 按板块单独估，混合样本不作结论。
           </p>
         </div>
         <Button onClick={() => void run()} disabled={busy}>
-          {busy ? "采集并回测中…" : report ? "补历史并按月回测" : "采集已结算盘并按月回测"}
+          {busy ? "采集并回测中…" : report ? "补成交级并按月回测" : "采集已结算盘并按月回测"}
         </Button>
       </div>
       {err ? <p className="text-sm text-danger">{err}</p> : null}
@@ -236,7 +236,7 @@ function BacktestPanel({
       {!report ? (
         <Card>
           <p className="text-sm leading-relaxed text-muted">
-            还没有跑过。会拉已结算市场的前 14 天 12 小时 K 线，按入场月份滚动，每市场只记一笔。
+            还没有跑过。会拉已结算市场前 14 天的 12h 中间价，并尽量补 taker 成交打印。按板块分开估 k。
           </p>
         </Card>
       ) : (
@@ -269,11 +269,28 @@ function ReportView({ report, notes }: { report: BacktestReport; notes: string }
   const lsIs = report.bins.is.find((b) => b.bin === "longshot");
   const fvIs = report.bins.is.find((b) => b.bin === "favorite");
   const kLabels = report.rows.map((r) => r.label);
+  const cats = report.categories ?? [];
+  const catChart = cats.map((c) => ({
+    板块: CATEGORY_LABEL[c.category] ?? c.category,
+    等权: Number((c.walk.unitAfterFirst * 100).toFixed(2)),
+  }));
+  const printTape = report.printTape;
+  const printK =
+    printTape?.walk.robustK == null
+      ? "—"
+      : printTape.walk.robustK === 0
+        ? "0 空仓"
+        : kLabel(printTape.walk.robustK);
+  const liveCats = cats.filter((c) => c.walk.usable && (c.walk.robustK ?? 0) > 0).length;
 
   return (
-    <div className="space-y-4">
+    <div className="min-w-0 space-y-4">
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-        <Kpi label="滚动稳健 k" value={robustLabel} hint={walk?.usable ? "最差月份取最大" : "月份不足"} />
+        <Kpi
+          label="滚动稳健 k"
+          value={robustLabel}
+          hint="混合样本，不作板块结论"
+        />
         <Kpi
           label="路径最优 k"
           value={pathBest}
@@ -300,6 +317,97 @@ function ReportView({ report, notes }: { report: BacktestReport; notes: string }
         ) : null}
         <p className="mt-2 text-xs text-subtle">{notes}</p>
       </Card>
+
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+        <Kpi label="行情级别" value="12h 中间价" hint="已结算盘官方最细档" />
+        <Kpi
+          label="成交打印"
+          value={printTape ? `${printTape.tradeN} 笔` : "未采"}
+          hint={printTape ? `稳健 k ${printK}` : "Data API taker，点按钮补"}
+        />
+        <Kpi label="板块" value={`${cats.length}`} hint="q 与 k 分开估" />
+        <Kpi label="可下单板块" value={`${liveCats}`} hint="稳健 k>0" />
+      </div>
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Card>
+          <h3 className="text-sm font-medium">按板块等权</h3>
+          <p className="mt-1 text-xs text-subtle">去掉该板块无先验的首月。正负不能混成一个 k。</p>
+          <div className="mt-3 h-56">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={catChart} barSize={18}>
+                <CartesianGrid stroke="#243040" vertical={false} />
+                <XAxis dataKey="板块" tick={{ fill: "#8b97a6", fontSize: 11 }} axisLine={false} tickLine={false} />
+                <YAxis
+                  tick={{ fill: "#8b97a6", fontSize: 12 }}
+                  axisLine={false}
+                  tickLine={false}
+                  unit="¢"
+                  domain={[
+                    (min: number) => Math.min(0, Math.floor(min - 5)),
+                    (max: number) => Math.max(0, Math.ceil(max + 5)),
+                  ]}
+                />
+                <Tooltip
+                  contentStyle={{ background: "#171d27", border: "1px solid #243040", fontSize: 12 }}
+                />
+                <Bar dataKey="等权" fill="#5eead4" radius={4} />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        </Card>
+        <Card>
+          <h3 className="text-sm font-medium">板块滚动</h3>
+          <p className="mt-1 text-xs text-subtle">每个板块自己的先验。k 为正仍只是该板块观察，不是混盘通行证。</p>
+          <div className="mt-3 overflow-x-auto">
+            <table className="w-full min-w-[420px] text-left text-xs">
+              <thead className="text-subtle">
+                <tr>
+                  <th className="pb-2 font-medium">板块</th>
+                  <th className="pb-2 font-medium">笔数</th>
+                  <th className="pb-2 font-medium">滚动等权</th>
+                  <th className="pb-2 font-medium">稳健 k</th>
+                  <th className="pb-2 font-medium">有成交月</th>
+                </tr>
+              </thead>
+              <tbody>
+                {cats.map((c) => {
+                  const k =
+                    c.walk.robustK == null ? "—" : c.walk.robustK === 0 ? "0" : kLabel(c.walk.robustK);
+                  const unit = c.walk.tradedMonths ? c.walk.unitAfterFirst : c.unitMean;
+                  return (
+                    <tr key={c.category} className="border-t border-border">
+                      <td className="py-2">{CATEGORY_LABEL[c.category] ?? c.category}</td>
+                      <td className="py-2 font-mono tabular-nums">
+                        {c.n}
+                        <span className="ml-1 text-subtle">
+                          {c.longshotN}尾/{c.favoriteN}热
+                        </span>
+                      </td>
+                      <td className={`py-2 font-mono tabular-nums ${unit < 0 ? "text-danger" : "text-ok"}`}>
+                        {cents(unit)}
+                      </td>
+                      <td className="py-2 font-mono tabular-nums">{k}</td>
+                      <td className="py-2 font-mono tabular-nums text-subtle">{c.walk.tradedMonths}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      </div>
+
+      {printTape ? (
+        <Card>
+          <h3 className="text-sm font-medium">12h 中间价 vs 成交打印</h3>
+          <p className="mt-1 text-sm leading-relaxed text-muted">
+            同一协议、同一 20¢/80¢。成交级是 taker 成交价，不是盘口。
+            12h 等权 {cents(walk?.unitAfterFirst ?? 0)}，成交级等权 {cents(printTape.walk.unitAfterFirst)}，
+            成交级稳健 k={printK}。
+          </p>
+        </Card>
+      ) : null}
 
       <div className="grid gap-4 lg:grid-cols-2">
         <Card>

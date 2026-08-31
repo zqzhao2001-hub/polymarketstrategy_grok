@@ -155,6 +155,9 @@ async function harvestResolved(): Promise<{ added: number; focus: string[] }> {
   const have = new Set(existing.map((r) => r.tokenId));
   const holes = emptyMonths(extractTrades(existing));
   const focus = holes.length ? focusHarvestMonths(holes) : [];
+  if (!holes.length && existing.length >= 80) {
+    return { added: 0, focus: [] };
+  }
   const focusSet = new Set(focus);
   const markets = await loadClosedMarkets(focus);
   const jobs: Array<{
@@ -244,6 +247,115 @@ async function harvestResolved(): Promise<{ added: number; focus: string[] }> {
   return { added: inserted, focus };
 }
 
+type DataTrade = {
+  timestamp?: number;
+  price?: number;
+  size?: number;
+  outcome?: string;
+  outcomeIndex?: number;
+  asset?: string;
+};
+
+function toUnix(raw: number): number {
+  if (!Number.isFinite(raw) || raw <= 0) return 0;
+  return raw > 1e12 ? Math.floor(raw / 1000) : Math.floor(raw);
+}
+
+function yesPriceFromPrint(row: DataTrade, yesToken: string): number | null {
+  const price = Number(row.price);
+  if (!Number.isFinite(price) || price <= 0 || price >= 1) return null;
+  const asset = String(row.asset ?? "");
+  const outcome = String(row.outcome ?? "").toLowerCase();
+  const idx = Number(row.outcomeIndex);
+  if (asset === yesToken || outcome === "yes" || idx === 0) return price;
+  if (outcome === "no" || idx === 1) return 1 - price;
+  return null;
+}
+
+async function loadPrints(
+  conditionId: string,
+  yesToken: string,
+  startTs: number,
+  endTs: number,
+): Promise<PricePoint[]> {
+  if (!conditionId.startsWith("0x")) return [];
+  const span = Math.min(endTs, startTs + HISTORY_WINDOW_SEC - 120);
+  if (span - startTs < 2 * 86400) return [];
+  try {
+    const j = await fetchJson(
+      `https://data-api.polymarket.com/trades?market=${encodeURIComponent(conditionId)}&limit=500&takerOnly=true&start=${startTs}&end=${span}`,
+    );
+    if (!Array.isArray(j)) return [];
+    const pts: PricePoint[] = [];
+    for (const raw of j as DataTrade[]) {
+      const t = toUnix(Number(raw.timestamp));
+      if (t < startTs || t > span) continue;
+      const size = Number(raw.size);
+      if (Number.isFinite(size) && size < 1) continue;
+      const p = yesPriceFromPrint(raw, yesToken);
+      if (p == null) continue;
+      pts.push({ t, p });
+    }
+    pts.sort((a, b) => a.t - b.t);
+    return pts;
+  } catch {
+    return [];
+  }
+}
+
+async function harvestPrints(): Promise<number> {
+  await ensurePrintsColumns();
+  const sql = await getSql();
+  const rows = await sql<{
+    token_id: string;
+    condition_id: string;
+    created_ts: number;
+    closed_ts: number;
+  }>`
+    select token_id, condition_id, created_ts, closed_ts
+    from bt_series
+    where n_prints is null
+    order by volume desc
+    limit 160
+  `;
+  let filled = 0;
+  const chunk = 8;
+  for (let i = 0; i < rows.length; i += chunk) {
+    const slice = rows.slice(i, i + chunk);
+    const parts = await Promise.allSettled(
+      slice.map(async (row) => {
+        const points = await loadPrints(
+          row.condition_id,
+          row.token_id,
+          Number(row.created_ts),
+          Number(row.closed_ts),
+        );
+        return { row, points };
+      }),
+    );
+    for (const p of parts) {
+      if (p.status !== "fulfilled") continue;
+      const { row, points } = p.value;
+      const payload = JSON.stringify(points);
+      await sql`
+        update bt_series
+        set prints_json = ${payload}, n_prints = ${points.length}
+        where token_id = ${row.token_id}
+      `;
+      if (points.length >= 2) filled += 1;
+    }
+  }
+  return filled;
+}
+
+async function ensurePrintsColumns(): Promise<void> {
+  const sql = await getSql();
+  await sql.query(
+    "alter table bt_series add column if not exists prints_json text not null default '[]'",
+  );
+  await sql.query("alter table bt_series add column if not exists n_prints integer");
+}
+
 async function loadSeries(): Promise<BtSeries[]> {
   const sql = await getSql();
   const rows = await sql<{
@@ -261,6 +373,22 @@ async function loadSeries(): Promise<BtSeries[]> {
            created_ts, closed_ts, points_json
     from bt_series
   `;
+  const printsMap = new Map<string, PricePoint[]>();
+  try {
+    const extra = await sql<{ token_id: string; prints_json: string | null }>`
+      select token_id, prints_json from bt_series
+    `;
+    for (const r of extra) {
+      try {
+        const parsed = JSON.parse(r.prints_json ?? "[]") as PricePoint[];
+        if (Array.isArray(parsed)) printsMap.set(r.token_id, parsed);
+      } catch {
+        /* ignore */
+      }
+    }
+  } catch {
+    /* prints column not applied yet */
+  }
   return rows.map((r) => {
     let points: PricePoint[] = [];
     try {
@@ -279,6 +407,7 @@ async function loadSeries(): Promise<BtSeries[]> {
       createdTs: Number(r.created_ts),
       closedTs: Number(r.closed_ts),
       points,
+      prints: printsMap.get(r.token_id) ?? [],
     };
   });
 }
@@ -350,12 +479,17 @@ async function readBoard(): Promise<BacktestBoard> {
 
 async function runNow(): Promise<BacktestBoard> {
   const { added, focus } = await harvestResolved();
+  const printN = await harvestPrints();
   const series = await loadSeries();
   const report = runFavoriteLongshot(series);
   const still = emptyMonths(extractTrades(series));
   const focusNote = focus.length ? `空月优先 ${focus.join("、")}` : "按月铺开";
   const holeNote = still.length ? `仍空 ${still.join("、")}` : "中间无空月";
-  const notes = `新采集 ${added} 条已结算序列，库存 ${series.length}。${focusNote}。${holeNote}。12h K 线，首 14 天窗口。`;
+  const catNote = report.categories
+    .slice(0, 4)
+    .map((c) => `${c.category}${c.n}笔`)
+    .join("、");
+  const notes = `新采集 ${added} 条 12h 序列，成交打印 ${printN} 条。库存 ${series.length}。${focusNote}。${holeNote}。板块 ${catNote}。`;
   await persistRun(report, notes);
   return readBoard();
 }

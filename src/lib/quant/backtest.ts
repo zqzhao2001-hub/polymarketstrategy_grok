@@ -38,6 +38,7 @@ export type BtSeries = {
   createdTs: number;
   closedTs: number;
   points: PricePoint[];
+  prints?: PricePoint[];
 };
 
 export type BtTrade = {
@@ -127,6 +128,26 @@ export type WalkReport = {
   unitAfterFirst: number;
 };
 
+export type CategoryWalk = {
+  category: string;
+  n: number;
+  longshotN: number;
+  favoriteN: number;
+  unitMean: number;
+  walk: WalkReport;
+};
+
+export type TapeKind = "mid12h" | "prints";
+
+export type TapeSummary = {
+  kind: TapeKind;
+  seriesN: number;
+  tradeN: number;
+  unitMean: number;
+  walk: WalkReport;
+  skipped: Record<string, number>;
+};
+
 export type BacktestReport = {
   protocol: {
     strategy: "favorite-longshot";
@@ -136,6 +157,7 @@ export type BacktestReport = {
     isFrac: number;
     bankroll0: number;
     entry: string;
+    tape: string;
     swept: string;
     locked: string[];
   };
@@ -158,6 +180,8 @@ export type BacktestReport = {
   equity: Array<{ t: number; bankroll: number; split: SplitKind }>;
   trades: Array<BtTrade & { split: SplitKind }>;
   walk: WalkReport;
+  categories: CategoryWalk[];
+  printTape: TapeSummary | null;
 };
 
 export function monthKey(ts: number): string {
@@ -502,6 +526,33 @@ export function walkForwardMonthly(
   };
 }
 
+export function walkByCategory(
+  trades: BtTrade[],
+  opts?: { kGrid?: readonly number[]; bankroll0?: number },
+): CategoryWalk[] {
+  const grouped = new Map<string, BtTrade[]>();
+  for (const tr of trades) {
+    const list = grouped.get(tr.category);
+    if (list) list.push(tr);
+    else grouped.set(tr.category, [tr]);
+  }
+  const out: CategoryWalk[] = [];
+  for (const [category, rows] of grouped) {
+    const sorted = [...rows].sort((a, b) => a.t - b.t || a.tokenId.localeCompare(b.tokenId));
+    const unitMean = sorted.reduce((a, t) => a + t.unitPnl, 0) / sorted.length;
+    out.push({
+      category,
+      n: sorted.length,
+      longshotN: sorted.filter((t) => t.bin === "longshot").length,
+      favoriteN: sorted.filter((t) => t.bin === "favorite").length,
+      unitMean,
+      walk: walkForwardMonthly(sorted, opts),
+    });
+  }
+  out.sort((a, b) => b.n - a.n);
+  return out;
+}
+
 export function runFavoriteLongshot(
   series: BtSeries[],
   opts?: { kGrid?: readonly number[]; bankroll0?: number },
@@ -516,6 +567,24 @@ export function runFavoriteLongshot(
   const unitOos = oos.length ? oos.reduce((a, t) => a + t.unitPnl, 0) / oos.length : 0;
   const unitAll = trades.length ? trades.reduce((a, t) => a + t.unitPnl, 0) / trades.length : 0;
   const walk = walkForwardMonthly(trades, { kGrid, bankroll0 });
+  const categories = walkByCategory(trades, { kGrid, bankroll0 });
+
+  const printSkipped: Record<string, number> = {};
+  const printSeries = series
+    .filter((s) => (s.prints?.length ?? 0) >= 2)
+    .map((s) => ({ ...s, points: s.prints as PricePoint[] }));
+  const printTrades = printSeries.length ? extractTrades(printSeries, printSkipped) : [];
+  const printWalk = printTrades.length ? walkForwardMonthly(printTrades, { kGrid, bankroll0 }) : null;
+  const printTape: TapeSummary | null = printWalk
+    ? {
+        kind: "prints",
+        seriesN: printSeries.length,
+        tradeN: printTrades.length,
+        unitMean: printTrades.reduce((a, t) => a + t.unitPnl, 0) / printTrades.length,
+        walk: printWalk,
+        skipped: printSkipped,
+      }
+    : null;
 
   const rows: KRow[] = kGrid.map((k, i) => {
     const isSim = simulate(is, k, qIs, bankroll0);
@@ -565,6 +634,14 @@ export function runFavoriteLongshot(
   if (splitUsable && isBestK != null && robustK != null && isBestK !== robustK) {
     reason += ` 单次切分的样本内最优 k=${kLabel(isBestK)} 不作数。`;
   }
+  const liveCats = categories.filter((c) => c.walk.usable && (c.walk.robustK ?? 0) > 0);
+  reason += liveCats.length
+    ? ` 混合样本不下单。分板块观察：${liveCats.map((c) => `${c.category} k=${kLabel(c.walk.robustK as number)}`).join("、")}。`
+    : " 分板块后仍没有可下单的稳健 k。";
+  if (printTape) {
+    const pk = printTape.walk.robustK;
+    reason += ` 成交级对照稳健 k=${pk == null ? "n/a" : pk === 0 ? "0" : kLabel(pk)}，等权 ${((printTape.walk.unitAfterFirst || printTape.unitMean) * 100).toFixed(1)}¢。`;
+  }
 
   return {
     protocol: {
@@ -574,15 +651,17 @@ export function runFavoriteLongshot(
       kGrid,
       isFrac: IS_FRAC,
       bankroll0,
-      entry: "首 14 天、去掉第一根 K 后首次落入 20¢/80¢ 分箱的中间价",
+      entry: "首 14 天、去掉第一根 K 后首次落入 20¢/80¢ 分箱",
+      tape: "主带：CLOB 12h 中间价。对照：Data API taker 成交价（不是盘口）。",
       swept: "Kelly 乘数 k",
       locked: [
         "分箱 20¢ / 80¢",
         "每市场一笔",
-        "中间价 + taker 费",
+        "中间价或成交价 + taker 费",
         "按入场自然月滚动，当月 q 只用此前月份",
         "日历月连续；空月按开盘日补采集，补不上才记 0 笔",
         "k 不在当月重估",
+        "q 与 k 按板块单独估，禁止混盘当结论",
         "70/30 切分只作对照",
       ],
     },
@@ -608,6 +687,8 @@ export function runFavoriteLongshot(
       ...oos.map((t) => ({ ...t, split: "OOS" as const })),
     ],
     walk,
+    categories,
+    printTape,
   };
 }
 
