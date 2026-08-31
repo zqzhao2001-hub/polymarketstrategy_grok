@@ -63,9 +63,9 @@ export const LAB_QUEUE: LabRow[] = [
     id: "maker-complement",
     name: "Maker 双边挂单",
     family: "套利",
-    status: "blocked",
-    tape: "缺买卖一",
-    note: "中间价不是挂单价，回测会假赢。",
+    status: "next",
+    tape: "PMXT 小时 L2，6–530MB",
+    note: "Kolberg 档案有买卖一。小时太大，只采样本，不是全书回放。",
   },
   {
     id: "negrisk-convert",

@@ -25,7 +25,8 @@ import { evaluateQuote, FEE_RATE, peakFeePerShare } from "@/lib/quant/engine";
 import { kLabel, type BacktestReport } from "@/lib/quant/backtest";
 import { KERNEL_CODE } from "@/lib/quant/kernels";
 import { CATEGORY_LABEL, FAMILY_LABEL } from "@/lib/labels";
-import { getBacktestBoard, runComplementBt, runDataFillBt, runFavoriteLongshotBt, runFocusBt, runNegRiskBt, runNowcastBt } from "@/lib/server/backtest";
+import { getBacktestBoard, runComplementBt, runDataFillBt, runFavoriteLongshotBt, runFocusBt, runNegRiskBt, runNowcastBt, runPmxtBt } from "@/lib/server/backtest";
+import type { PmxtReport } from "@/lib/quant/pmxt";
 import { listQuantBoard } from "@/lib/server/quant";
 import type { ComplementReport } from "@/lib/quant/complement";
 import type { NowcastReport } from "@/lib/quant/weather-bt";
@@ -75,12 +76,14 @@ function QuantPage() {
         complement={bt.complement}
         nowcast={bt.nowcast}
         negrisk={bt.negrisk}
+        pmxt={bt.pmxt}
       />
 
       <BacktestPanel initial={bt} />
       <ComplementPanel initial={bt} />
       <WeatherPanel initial={bt} />
       <NegRiskPanel initial={bt} />
+      <PmxtPanel initial={bt} />
 
       <Card>
         <h2 className="text-sm font-medium">三层数字，不要混</h2>
@@ -775,11 +778,13 @@ function LabQueue({
   complement,
   nowcast,
   negrisk,
+  pmxt,
 }: {
   longshot: BacktestReport | null | undefined;
   complement: ComplementReport | null | undefined;
   nowcast: NowcastReport | null | undefined;
   negrisk: NegRiskReport | null | undefined;
+  pmxt: PmxtReport | null | undefined;
 }) {
   const live: Record<string, string> = {};
   if (longshot) {
@@ -803,6 +808,11 @@ function LabQueue({
   }
   if (negrisk) {
     live["negrisk-weather"] = `完整集合 ${negrisk.completeN}/${negrisk.eventN} · 缺口 ${negrisk.tradeN}`;
+  }
+  if (pmxt) {
+    live["maker-complement"] = pmxt.sampleHour
+      ? `样本 ${pmxt.sampleHour} · 对上 ${pmxt.matchedN} token`
+      : pmxt.reason.slice(0, 56);
   }
   const tone = (s: string) =>
     s === "tested" ? "text-ok" : s === "next" ? "text-accent" : "text-subtle";
@@ -939,6 +949,100 @@ function NegRiskPanel({
                   <Tooltip contentStyle={{ background: "#171d27", border: "1px solid #243040", fontSize: 12 }} />
                   <Bar dataKey="同分钟" fill="#5d6a78" radius={4} />
                   <Bar dataKey="60秒" fill="#5eead4" radius={4} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </Card>
+          <Card>
+            <h3 className="text-sm font-medium">协议锁死，没有扫这些</h3>
+            <ul className="mt-3 list-disc space-y-1 pl-4 text-sm text-muted">
+              {report.protocol.locked.map((x) => (
+                <li key={x}>{x}</li>
+              ))}
+            </ul>
+          </Card>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function PmxtPanel({
+  initial,
+}: {
+  initial: {
+    pmxt?: PmxtReport | null;
+    error?: string;
+  };
+}) {
+  const router = useRouter();
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const report = initial.pmxt ?? null;
+
+  async function run() {
+    setBusy(true);
+    setErr("");
+    try {
+      const board = await runPmxtBt();
+      if (board?.error) setErr(board.error);
+      await router.invalidate();
+    } catch {
+      setErr("PMXT 接入失败，请再试一次。");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const cover = (report?.probed ?? []).map((p) => ({
+    小时: p.hour.slice(5),
+    MB: p.bytes != null ? Number((p.bytes / 1_048_576).toFixed(0)) : 0,
+    通: p.ok ? 1 : 0,
+  }));
+
+  return (
+    <section id="pmxt" className="min-w-0 space-y-4">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <h2 className="text-lg font-semibold tracking-tight">Kolberg · PMXT L2</h2>
+          <p className="mt-1 max-w-2xl text-sm leading-relaxed text-muted">
+            这是 Nautilus 回测框架用的公开小时订单簿，不是又一套策略。买卖一在这里。
+            单小时 6–530MB，只采能放下的样本。延迟按他们的文档锁 75ms。
+          </p>
+        </div>
+        <Button onClick={() => void run()} disabled={busy}>
+          {busy ? "探测档案中…" : "接入 PMXT 档案"}
+        </Button>
+      </div>
+      {err ? <p className="text-sm text-danger">{err}</p> : null}
+      {!report ? (
+        <Card>
+          <p className="text-sm leading-relaxed text-muted">
+            还没有探过。点按钮 HEAD 各月小时，并下载小于 12MB 的那一小时，解出买卖一。
+          </p>
+        </Card>
+      ) : (
+        <div className="min-w-0 space-y-4">
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+            <Kpi label="通的小时" value={`${report.probed.filter((p) => p.ok).length}/${report.probed.length}`} hint={report.sampleHour ?? "无样本"} />
+            <Kpi label="样本行" value={String(report.rowN)} hint={`${(report.sampleBytes / 1_048_576).toFixed(1)}MB`} />
+            <Kpi label="档案 token" value={String(report.tokenN)} hint={`对上库存 ${report.matchedN}`} />
+            <Kpi label="可下单" value="否" hint="样本小时，不是全书回放" />
+          </div>
+          <Card className="border-warn/40">
+            <p className="text-sm leading-relaxed text-fg">{report.reason}</p>
+            <p className="mt-2 text-xs text-subtle">延迟 {report.protocol.latencyMs}ms · 扫过 {report.protocol.swept}</p>
+          </Card>
+          <Card>
+            <h3 className="text-sm font-medium">小时覆盖（HEAD）</h3>
+            <div className="mt-3 h-48">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={cover} barSize={16}>
+                  <CartesianGrid stroke="#243040" vertical={false} />
+                  <XAxis dataKey="小时" tick={{ fill: "#8b97a6", fontSize: 11 }} axisLine={false} tickLine={false} />
+                  <YAxis tick={{ fill: "#8b97a6", fontSize: 12 }} axisLine={false} tickLine={false} unit="MB" />
+                  <Tooltip contentStyle={{ background: "#171d27", border: "1px solid #243040", fontSize: 12 }} />
+                  <Bar dataKey="MB" fill="#5eead4" radius={4} />
                 </BarChart>
               </ResponsiveContainer>
             </div>

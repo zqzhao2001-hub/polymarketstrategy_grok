@@ -18,6 +18,8 @@ import {
 } from "@/lib/quant/backtest";
 import { runComplement, type ComplementReport } from "@/lib/quant/complement";
 import { runNegRisk, type NegRiskReport } from "@/lib/quant/negrisk";
+import { runPmxtIngest } from "@/lib/server/pmxt";
+import type { PmxtReport } from "@/lib/quant/pmxt";
 import {
   cToWholeF,
   parseWxBucket,
@@ -46,6 +48,7 @@ export type BacktestBoard = {
   complement: ComplementReport | null;
   nowcast: NowcastReport | null;
   negrisk: NegRiskReport | null;
+  pmxt: PmxtReport | null;
   error?: string;
 };
 
@@ -56,6 +59,8 @@ const g = globalThis as typeof globalThis & {
   __orbitWxLock__?: Promise<BacktestBoard>;
   __orbitNrLock__?: Promise<BacktestBoard>;
   __orbitFillLock__?: Promise<BacktestBoard>;
+  __orbitPmxtLock__?: Promise<BacktestBoard>;
+  __orbitPmxtReport__?: PmxtReport;
 };
 
 function jsonArr(raw: unknown): string[] {
@@ -1200,9 +1205,9 @@ async function readBoard(): Promise<BacktestBoard> {
   const negrisk = series.length ? runNegRisk(series) : null;
   if (series.length) {
     const report = runFavoriteLongshot(series);
-    return { run, report, complement, nowcast, negrisk };
+    return { run, report, complement, nowcast, negrisk, pmxt: g.__orbitPmxtReport__ ?? null };
   }
-  if (!run) return { run: null, report: null, complement, nowcast, negrisk };
+  if (!run) return { run: null, report: null, complement, nowcast, negrisk, pmxt: g.__orbitPmxtReport__ ?? null };
   const raw = await sql<{ report_json: string }>`select report_json from bt_runs where id = ${run.id}`;
   let report: BacktestReport | null = null;
   try {
@@ -1210,7 +1215,7 @@ async function readBoard(): Promise<BacktestBoard> {
   } catch {
     report = null;
   }
-  return { run, report, complement, nowcast, negrisk };
+  return { run, report, complement, nowcast, negrisk, pmxt: g.__orbitPmxtReport__ ?? null };
 }
 
 async function runNow(): Promise<BacktestBoard> {
@@ -1311,6 +1316,7 @@ export const getBacktestBoard = createServerFn({ method: "GET" }).handler(async 
       complement: null,
       nowcast: null,
       negrisk: null,
+      pmxt: null,
       error: err instanceof Error ? err.message : "回测表尚未就绪",
     };
   }
@@ -1328,6 +1334,7 @@ export const runFavoriteLongshotBt = createServerFn({ method: "POST" }).handler(
         complement: null,
         nowcast: null,
         negrisk: null,
+        pmxt: null,
       }));
       return {
         ...fallback,
@@ -1353,6 +1360,7 @@ export const runComplementBt = createServerFn({ method: "POST" }).handler(async 
         complement: null,
         nowcast: null,
         negrisk: null,
+        pmxt: null,
       }));
       return {
         ...fallback,
@@ -1378,6 +1386,7 @@ export const runFocusBt = createServerFn({ method: "POST" }).handler(async () =>
         complement: null,
         nowcast: null,
         negrisk: null,
+        pmxt: null,
       }));
       return {
         ...fallback,
@@ -1403,6 +1412,7 @@ export const runNowcastBt = createServerFn({ method: "POST" }).handler(async () 
         complement: null,
         nowcast: null,
         negrisk: null,
+        pmxt: null,
       }));
       return {
         ...fallback,
@@ -1428,6 +1438,7 @@ export const runNegRiskBt = createServerFn({ method: "POST" }).handler(async () 
         complement: null,
         nowcast: null,
         negrisk: null,
+        pmxt: null,
       }));
       return {
         ...fallback,
@@ -1458,6 +1469,7 @@ export const runDataFillBt = createServerFn({ method: "POST" }).handler(async ()
         complement: null,
         nowcast: null,
         negrisk: null,
+        pmxt: null,
       }));
       return {
         ...fallback,
@@ -1468,5 +1480,41 @@ export const runDataFillBt = createServerFn({ method: "POST" }).handler(async ()
     }
   })();
   g.__orbitFillLock__ = work;
+  return work;
+});
+
+export const runPmxtBt = createServerFn({ method: "POST" }).handler(async () => {
+  if (g.__orbitPmxtLock__) return g.__orbitPmxtLock__;
+  const work = (async () => {
+    try {
+      const series = await loadSeries();
+      const pmxt = await runPmxtIngest(series);
+      g.__orbitPmxtReport__ = pmxt;
+      const sql = await getSql();
+      await sql`
+        update strategies
+        set status = 'evaluated',
+            next_action = ${pmxt.reason.slice(0, 240)}
+        where slug = 'backtest-nautilus'
+      `;
+      return await readBoard();
+    } catch (err) {
+      const fallback = await readBoard().catch(() => ({
+        run: null,
+        report: null,
+        complement: null,
+        nowcast: null,
+        negrisk: null,
+        pmxt: null,
+      }));
+      return {
+        ...fallback,
+        error: err instanceof Error ? err.message : "PMXT 接入失败",
+      };
+    } finally {
+      g.__orbitPmxtLock__ = undefined;
+    }
+  })();
+  g.__orbitPmxtLock__ = work;
   return work;
 });
