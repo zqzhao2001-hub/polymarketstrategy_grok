@@ -59,12 +59,14 @@ const LINE_COLORS = [
 
 export function BacktestOverview({
   board,
+  families,
   mode = "hash",
 }: {
-  board: BacktestBoardLite;
+  board?: BacktestBoardLite;
+  families?: FamilyViz[];
   mode?: "hash" | "page";
 }) {
-  const rows = familiesFromBoard(board);
+  const rows = families ?? familiesFromBoard(board ?? {});
   if (!rows.length) {
     return (
       <section id="overview" className="space-y-3">

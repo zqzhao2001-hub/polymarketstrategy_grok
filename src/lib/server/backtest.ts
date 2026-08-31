@@ -1,4 +1,5 @@
 import { createServerFn } from "@tanstack/react-start";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { getSql } from "@/lib/db";
 import {
   FIDELITY_MIN,
@@ -19,6 +20,7 @@ import {
 import { runComplement, type ComplementReport } from "@/lib/quant/complement";
 import { runNegRisk, type NegRiskReport } from "@/lib/quant/negrisk";
 import { runLadder, type LadderReport } from "@/lib/quant/ladder-bt";
+import { familiesFromBoard, type FamilyViz } from "@/lib/quant/bt-viz";
 import { runPmxtIngest } from "@/lib/server/pmxt";
 import type { PmxtReport } from "@/lib/quant/pmxt";
 import {
@@ -65,7 +67,10 @@ const g = globalThis as typeof globalThis & {
   __orbitPmxtReport__?: PmxtReport;
   __orbitLdLock__?: Promise<BacktestBoard>;
   __orbitLdReport__?: LadderReport;
+  __orbitBoardCache__?: { at: number; board: BacktestBoard };
 };
+
+const OVERVIEW_SNAP = "/workspace/.data/bt-overview.json";
 
 function jsonArr(raw: unknown): string[] {
   if (Array.isArray(raw)) return raw.map((x) => String(x));
@@ -1204,7 +1209,20 @@ function slimBoard(board: BacktestBoard): BacktestBoard {
   return { ...board, report };
 }
 
+async function rememberOverview(board: BacktestBoard): Promise<void> {
+  try {
+    const rows = familiesFromBoard(board);
+    if (!rows.length) return;
+    await mkdir("/workspace/.data", { recursive: true });
+    await writeFile(OVERVIEW_SNAP, JSON.stringify(rows));
+  } catch {
+    /* ignore */
+  }
+}
+
 async function readBoard(): Promise<BacktestBoard> {
+  const hit = g.__orbitBoardCache__;
+  if (hit && Date.now() - hit.at < 20_000) return hit.board;
   const sql = await getSql();
   const runs = await sql<BacktestRun>`
     select id, started_at::text as started_at, finished_at::text as finished_at,
@@ -1220,19 +1238,25 @@ async function readBoard(): Promise<BacktestBoard> {
   const negrisk = series.length ? runNegRisk(series) : null;
   const ladder = series.length ? runLadder(series) : null;
   const pmxt = g.__orbitPmxtReport__ ?? null;
+  let board: BacktestBoard;
   if (series.length) {
     const report = runFavoriteLongshot(series);
-    return slimBoard({ run, report, complement, nowcast, negrisk, ladder, pmxt });
+    board = slimBoard({ run, report, complement, nowcast, negrisk, ladder, pmxt });
+  } else if (!run) {
+    board = slimBoard({ run: null, report: null, complement, nowcast, negrisk, ladder, pmxt });
+  } else {
+    const raw = await sql<{ report_json: string }>`select report_json from bt_runs where id = ${run.id}`;
+    let report: BacktestReport | null = null;
+    try {
+      report = JSON.parse(raw[0]?.report_json ?? "null") as BacktestReport;
+    } catch {
+      report = null;
+    }
+    board = slimBoard({ run, report, complement, nowcast, negrisk, ladder, pmxt });
   }
-  if (!run) return slimBoard({ run: null, report: null, complement, nowcast, negrisk, ladder, pmxt });
-  const raw = await sql<{ report_json: string }>`select report_json from bt_runs where id = ${run.id}`;
-  let report: BacktestReport | null = null;
-  try {
-    report = JSON.parse(raw[0]?.report_json ?? "null") as BacktestReport;
-  } catch {
-    report = null;
-  }
-  return slimBoard({ run, report, complement, nowcast, negrisk, ladder, pmxt });
+  g.__orbitBoardCache__ = { at: Date.now(), board };
+  void rememberOverview(board);
+  return board;
 }
 
 async function runNow(): Promise<BacktestBoard> {
@@ -1322,6 +1346,23 @@ async function runNegRiskNow(): Promise<BacktestBoard> {
   await persistNegRisk(negrisk, notes);
   return readBoard();
 }
+
+export const getBtOverview = createServerFn({ method: "GET" }).handler(async (): Promise<FamilyViz[]> => {
+  try {
+    const board = await readBoard();
+    const rows = familiesFromBoard(board);
+    if (rows.length) return rows;
+  } catch {
+    /* fall through to snap */
+  }
+  try {
+    const raw = await readFile(OVERVIEW_SNAP, "utf8");
+    const parsed = JSON.parse(raw) as FamilyViz[];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+});
 
 export const getBacktestBoard = createServerFn({ method: "GET" }).handler(async () => {
   try {

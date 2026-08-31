@@ -10,7 +10,8 @@ import {
 } from "recharts";
 import { getDashboard } from "@/lib/server/orbit";
 import { getPaperBook } from "@/lib/server/paper";
-import { getBacktestBoard } from "@/lib/server/backtest";
+import { getBtOverview } from "@/lib/server/backtest";
+import type { FamilyViz } from "@/lib/quant/bt-viz";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { BacktestOverview } from "@/components/bt-overview";
@@ -18,14 +19,18 @@ import { CATEGORY_LABEL, FAMILY_LABEL, STATUS_LABEL, STATUS_TONE } from "@/lib/l
 
 export const Route = createFileRoute("/")({
   loader: async () => {
-    const [dash, paper, bt] = await Promise.all([getDashboard(), getPaperBook(), getBacktestBoard()]);
-    return { ...dash, paper, bt };
+    const [dash, paper, overview] = await Promise.all([
+      getDashboard(),
+      getPaperBook(),
+      getBtOverview().catch((): FamilyViz[] => []),
+    ]);
+    return { ...dash, paper, overview };
   },
   component: Home,
 });
 
 function Home() {
-  const { strategies, events, byCategory, byStatus, byFamily, paper, harvest, bt } =
+  const { strategies, events, byCategory, byStatus, byFamily, paper, harvest, overview } =
     Route.useLoaderData();
 
   const queued = strategies.filter((s) => s.status === "queued_backtest").length;
@@ -58,7 +63,7 @@ function Home() {
         </p>
       </header>
 
-      <BacktestOverview board={bt} mode="page" />
+      <BacktestOverview families={overview} mode="page" />
 
       <section className="grid grid-cols-2 gap-3 md:grid-cols-4">
         <Kpi label="策略总数" value={strategies.length} />
