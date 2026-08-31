@@ -57,17 +57,72 @@ const LINE_COLORS = [
   "var(--color-muted)",
 ];
 
+export function BacktestCorner({ families }: { families: FamilyViz[] }) {
+  const rows = families;
+  const { recent, lookup } = monthGrid(rows);
+  const last = recent.at(-1);
+  return (
+    <aside id="bt-corner" className="lg:sticky lg:top-6">
+      <Card className="rounded-2xl">
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <p className="text-xs uppercase tracking-[0.18em] text-subtle">Backtest</p>
+            <h2 className="mt-1 text-sm font-semibold tracking-tight">回测</h2>
+          </div>
+          <Link to="/quant" hash="overview" className="text-xs text-accent hover:opacity-80">
+            细表 →
+          </Link>
+        </div>
+        {!rows.length ? (
+          <p className="mt-3 text-sm text-muted">还没有数字。</p>
+        ) : (
+          <ul className="mt-3 space-y-2">
+            {rows.map((r) => (
+              <li key={r.id} className="flex items-baseline justify-between gap-2 text-sm">
+                <span className="min-w-0 truncate text-muted">{r.name}</span>
+                <span className="flex shrink-0 items-baseline gap-2">
+                  <span
+                    className={`font-mono tabular-nums ${r.delay > 0 ? "text-ok" : "text-danger"}`}
+                  >
+                    {cents(r.delay)}
+                  </span>
+                  <Badge
+                    tone={r.verdict === "falsified" ? "danger" : r.verdict === "watch" ? "warn" : "default"}
+                  >
+                    {VERDICT_LABEL[r.verdict]}
+                  </Badge>
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+        {last ? (
+          <p className="mt-3 text-xs text-subtle">
+            最近月 {formatMonth(last)}
+            {rows.some((r) => (lookup[r.id]?.[last]?.n ?? 0) > 0)
+              ? " · 已结算"
+              : ""}
+          </p>
+        ) : null}
+      </Card>
+    </aside>
+  );
+}
+
 export function BacktestOverview({
   board,
   families,
   mode = "hash",
+  chrome = "full",
 }: {
   board?: BacktestBoardLite;
   families?: FamilyViz[];
   mode?: "hash" | "page";
+  chrome?: "full" | "body";
 }) {
   const rows = families ?? familiesFromBoard(board ?? {});
   if (!rows.length) {
+    if (chrome === "body") return null;
     return (
       <section id="overview" className="space-y-3">
         <h2 className="text-lg font-semibold tracking-tight">回测总览</h2>
@@ -92,26 +147,29 @@ export function BacktestOverview({
 
   return (
     <section id="overview" className="min-w-0 max-w-full space-y-5 overflow-x-hidden">
-      <header className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <p className="text-xs uppercase tracking-[0.18em] text-subtle">Backtests · 1m + L2 sample</p>
-          <h2 className="mt-1 text-lg font-semibold tracking-tight md:text-xl">回测总览</h2>
-          <p className="mt-1 max-w-2xl text-sm leading-relaxed text-muted">
-            已经跑过的都在这张图上。下面按日历月摊开，空格就是没成交。最近四个月加了底。不下单。
-          </p>
-        </div>
-        {mode === "page" ? (
-          <Link to="/quant" className="text-sm text-accent hover:opacity-80">
-            打开评测细表 →
-          </Link>
-        ) : null}
-      </header>
-
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-3">
-        {rows.map((r) => (
-          <FamilyCard key={r.id} row={r} href={href(r.href)} />
-        ))}
-      </div>
+      {chrome === "full" ? (
+        <>
+          <header className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
+            <div>
+              <p className="text-xs uppercase tracking-[0.18em] text-subtle">Backtests · 1m + L2 sample</p>
+              <h2 className="mt-1 text-lg font-semibold tracking-tight md:text-xl">回测总览</h2>
+              <p className="mt-1 max-w-2xl text-sm leading-relaxed text-muted">
+                已经跑过的都在这张图上。下面按日历月摊开，空格就是没成交。最近四个月加了底。不下单。
+              </p>
+            </div>
+            {mode === "page" ? (
+              <Link to="/quant" className="text-sm text-accent hover:opacity-80">
+                打开评测细表 →
+              </Link>
+            ) : null}
+          </header>
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-3">
+            {rows.map((r) => (
+              <FamilyCard key={r.id} row={r} href={href(r.href)} />
+            ))}
+          </div>
+        </>
+      ) : null}
 
       <RecentMonths rows={rows} />
       <MonthTable rows={rows} />

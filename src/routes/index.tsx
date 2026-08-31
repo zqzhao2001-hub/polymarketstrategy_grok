@@ -14,7 +14,7 @@ import { getBtOverview } from "@/lib/server/backtest";
 import type { FamilyViz } from "@/lib/quant/bt-viz";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
-import { BacktestOverview } from "@/components/bt-overview";
+import { BacktestCorner, BacktestOverview } from "@/components/bt-overview";
 import { CATEGORY_LABEL, FAMILY_LABEL, STATUS_LABEL, STATUS_TONE } from "@/lib/labels";
 
 export const Route = createFileRoute("/")({
@@ -43,27 +43,28 @@ function Home() {
 
   return (
     <div className="space-y-8">
-      <header>
-        <p className="text-xs uppercase tracking-[0.18em] text-subtle">
-          Polymarket · Production research
-        </p>
-        <h1 className="mt-1 text-3xl font-semibold tracking-tight md:text-4xl">
-          策略指挥台
-        </h1>
-        <p className="mt-2 max-w-2xl text-sm leading-relaxed text-muted">
-          按月检索 GitHub / X / 论文，去掉 SEO 空壳后再入库。前端展示，不直接实盘。
-        </p>
-        <p className="mt-4 flex flex-wrap gap-x-4 gap-y-2">
-          <Link to="/arb" className="text-sm text-accent hover:opacity-80">
-            套利台：活盘扫描 + 回测带采集 →
-          </Link>
-          <Link to="/quant" className="text-sm text-accent hover:opacity-80">
-            评测：全部回测总览 →
-          </Link>
-        </p>
-      </header>
-
-      <BacktestOverview families={overview} mode="page" />
+      <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
+        <header>
+          <p className="text-xs uppercase tracking-[0.18em] text-subtle">
+            Polymarket · Production research
+          </p>
+          <h1 className="mt-1 text-3xl font-semibold tracking-tight md:text-4xl">
+            策略指挥台
+          </h1>
+          <p className="mt-2 max-w-xl text-sm leading-relaxed text-muted">
+            按月检索 GitHub / X / 论文，去掉 SEO 空壳后再入库。前端展示，不直接实盘。
+          </p>
+          <p className="mt-4 flex flex-wrap gap-x-4 gap-y-2">
+            <Link to="/arb" className="text-sm text-accent hover:opacity-80">
+              套利台：活盘扫描 + 回测带采集 →
+            </Link>
+            <Link to="/quant" className="text-sm text-accent hover:opacity-80">
+              评测细表 →
+            </Link>
+          </p>
+        </header>
+        <BacktestCorner families={overview} />
+      </div>
 
       <section className="grid grid-cols-2 gap-3 md:grid-cols-4">
         <Kpi label="策略总数" value={strategies.length} />
@@ -71,6 +72,8 @@ function Home() {
         <Kpi label="去壳入库" value={keptTotal} hint={`${scannedTotal} 扫描`} />
         <Kpi label="模拟现金" value={`$${(paper.cashCents / 100).toFixed(0)}`} hint="Paper 账本" />
       </section>
+
+      <BacktestOverview families={overview} mode="page" chrome="body" />
 
       <section className="grid gap-4 lg:grid-cols-5">
         <Card className="lg:col-span-3">
