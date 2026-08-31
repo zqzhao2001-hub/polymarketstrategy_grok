@@ -62,7 +62,7 @@ export function BacktestCorner({ families }: { families: FamilyViz[] }) {
   const { recent, lookup } = monthGrid(rows);
   const last = recent.at(-1);
   return (
-    <aside id="bt-corner" className="lg:sticky lg:top-6">
+    <aside id="bt-corner">
       <Card className="rounded-2xl">
         <div className="flex items-start justify-between gap-2">
           <div>
