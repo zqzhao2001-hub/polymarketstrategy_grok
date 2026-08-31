@@ -257,7 +257,7 @@ function ArbPage() {
             <Card>
               <h2 className="text-sm font-medium">YES 价格十分位</h2>
               <p className="mt-1 text-xs leading-relaxed text-muted">
-                favorite-longshot 对照：低价 YES 是否偏多。这是快照分布，不是已实现收益。
+                favorite-longshot 对照：低价 YES 是否偏多。这是快照分布，不是已实现收益。仓位回测在评测页。
               </p>
               <div className="mt-4 flex h-28 items-end gap-1">
                 {data.calibration.map((b) => (

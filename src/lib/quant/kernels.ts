@@ -6,12 +6,14 @@ import {
   halfKelly,
   halfKellyAfterFee,
   implicationNet,
+  kellyBuyYesAfterFee,
   mergeNet,
   netEdgeBuyNo,
   netEdgeBuyYes,
   negRiskSetNet,
   planComplementTaker,
   removeVig,
+  takerCostPerShare,
   takerFee,
 } from "@/lib/quant/engine";
 
@@ -128,6 +130,45 @@ export function tailKernel(input: {
     edge,
     sizeHint: Math.min(10, input.liq * 0.02),
   };
+}
+
+/** Bins are locked. q must come from an IS estimate — never from the quote itself. */
+export function favoriteLongshotKernel(input: {
+  yesMid: number;
+  qNo: number | null;
+  qYes: number | null;
+  category: string;
+  bankroll: number;
+  k: number;
+}): KernelSignal {
+  const r = feeRateOf(input.category);
+  const p = input.yesMid;
+  if (p <= 0.2) {
+    if (input.qNo == null) return { action: "skip", reason: "长尾箱样本内不足，不估 q", edge: 0, sizeHint: 0 };
+    const noPx = 1 - p;
+    const edge = input.qNo - takerCostPerShare(noPx, r);
+    if (edge <= 0) return { action: "skip", reason: "买 NO 费后无边", edge, sizeHint: 0 };
+    const f = input.k * kellyBuyYesAfterFee(input.qNo, noPx, r);
+    return {
+      action: "buy_no",
+      reason: `长尾箱 p=${p.toFixed(2)}，样本内 q_NO=${input.qNo.toFixed(2)}`,
+      edge,
+      sizeHint: Math.max(0, f) * input.bankroll,
+    };
+  }
+  if (p >= 0.8) {
+    if (input.qYes == null) return { action: "skip", reason: "热门箱样本内不足，不估 q", edge: 0, sizeHint: 0 };
+    const edge = netEdgeBuyYes(input.qYes, p, r);
+    if (edge <= 0) return { action: "skip", reason: "买 YES 费后无边", edge, sizeHint: 0 };
+    const f = input.k * kellyBuyYesAfterFee(input.qYes, p, r);
+    return {
+      action: "buy_yes",
+      reason: `热门箱 p=${p.toFixed(2)}，样本内 q_YES=${input.qYes.toFixed(2)}`,
+      edge,
+      sizeHint: Math.max(0, f) * input.bankroll,
+    };
+  }
+  return { action: "skip", reason: "不在先验 20¢/80¢ 分箱", edge: 0, sizeHint: 0 };
 }
 
 export function yesNoArbKernel(input: {
@@ -345,13 +386,36 @@ function gaussianBandProb(mean: number, rmse: number, lo: number, hi: number): n
 }
 
 export const KERNEL_CODE: Record<string, string> = {
-  ladder: weatherLadderKernel.toString(),
-  nowcast: nowcastLockKernel.toString(),
-  forecast: ensembleForecastKernel.toString(),
-  tail: tailKernel.toString(),
-  structure_arb: yesNoArbKernel.toString(),
-  sharp_line: sportsDevigKernel.toString(),
-  vol_map: volMapKernel.toString(),
+  ladder: `function weatherLadderKernel(buckets, forecast, band) {
+  const picks = buckets.filter(inBand);
+  const cost = sum(yes_i + fee_i); // 一笔集合，不是 n 笔 YES
+  return qHit > cost ? buySet : skip;
+}`,
+  nowcast: `function nowcastLockKernel(observedHigh, threshold, yes) {
+  if (observedHigh < threshold) return skip;
+  const q = 1 - stationErr - clockErr;
+  return netEdgeBuyYes(q, yes, fee) >= 0.03 ? buyYes : skip;
+}`,
+  forecast: `function ensembleForecastKernel(members, bucket, yes) {
+  const q = count(members in bucket) / n;
+  return netEdgeBuyYes(q, yes, fee) > minEdge ? buyYes : skip;
+}`,
+  tail: `function tailKernel(yes, modelQ) {
+  if (!inBand(yes)) return skip;
+  return netEdgeBuyYes(modelQ, yes, fee) > 0 ? satellite : skip;
+}`,
+  structure_arb: `function yesNoArbKernel(yesAsk, noAsk) {
+  const net = 1 - yesAsk - noAsk - fee(yes) - fee(no);
+  return net > minNet ? buySet : skip; // 深度短板，不用 Kelly
+}`,
+  sharp_line: `function sportsDevigKernel(pmYes, impliedHome, impliedAway) {
+  const fair = impliedHome / (impliedHome + impliedAway);
+  return netEdgeBuyYes(fair, pmYes, maker ? 0 : sportsFee) > minEdge ? quote : skip;
+}`,
+  vol_map: `function volMapKernel(pmYes, iv, spot, strike, hours) {
+  const fair = cashOrNothingPhi(d2);
+  return max(netYes, netNo) > 0.02 ? trade : skip;
+}`,
   in_play: `function soccerLive(state, fairNoGoal) {
   if (state.minute >= 30 && state.goals === 0 && state.noGoalYes + fee < fairNoGoal) return buyYes;
   return skip;
@@ -376,4 +440,9 @@ export const KERNEL_CODE: Record<string, string> = {
   toolkit: `// 拆成单内核，不整仓照搬`,
   ai_agent: `// 只读分析师 → 风控否决 → 意图层`,
   data: `// 回测底座，不是交易内核`,
+  calibration: `function favoriteLongshotKernel(yesMid, qIs, k) {
+  if (yesMid <= 0.20) return qIs.no ? buyNo * k * kellyAfterFee : skip;
+  if (yesMid >= 0.80) return qIs.yes ? buyYes * k * kellyAfterFee : skip;
+  return skip; // 20¢/80¢ 分箱锁死，不扫
+}`,
 };

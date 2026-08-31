@@ -46,9 +46,12 @@ function Home() {
         <p className="mt-2 max-w-2xl text-sm leading-relaxed text-muted">
           按月检索 GitHub / X / 论文，去掉 SEO 空壳后再入库。前端展示，不直接实盘。
         </p>
-        <p className="mt-4">
+        <p className="mt-4 flex flex-wrap gap-x-4 gap-y-2">
           <Link to="/arb" className="text-sm text-accent hover:opacity-80">
             套利台：活盘扫描 + 回测带采集 →
+          </Link>
+          <Link to="/quant" className="text-sm text-accent hover:opacity-80">
+            评测：热门长尾反转仓位比重 →
           </Link>
         </p>
       </header>

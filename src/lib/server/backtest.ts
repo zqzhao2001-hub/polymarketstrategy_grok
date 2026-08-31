@@ -1,0 +1,336 @@
+import { createServerFn } from "@tanstack/react-start";
+import { getSql } from "@/lib/db";
+import {
+  FIDELITY_MIN,
+  HISTORY_WINDOW_SEC,
+  kLabel,
+  runFavoriteLongshot,
+  type BacktestReport,
+  type BtSeries,
+  type PricePoint,
+} from "@/lib/quant/backtest";
+
+const UA = { "User-Agent": "OrbitDesk/1.0 (research)", Accept: "application/json" };
+
+export type BacktestRun = {
+  id: number;
+  started_at: string;
+  finished_at: string | null;
+  status: string;
+  series_n: number;
+  trade_n: number;
+  robust_k: number | null;
+  notes: string;
+};
+
+export type BacktestBoard = {
+  run: BacktestRun | null;
+  report: BacktestReport | null;
+  error?: string;
+};
+
+const g = globalThis as typeof globalThis & {
+  __orbitBtLock__?: Promise<BacktestBoard>;
+};
+
+function jsonArr(raw: unknown): string[] {
+  if (Array.isArray(raw)) return raw.map((x) => String(x));
+  if (typeof raw === "string") {
+    try {
+      const p = JSON.parse(raw) as unknown;
+      if (Array.isArray(p)) return p.map((x) => String(x));
+    } catch {
+      /* ignore */
+    }
+  }
+  return [];
+}
+
+function parseTs(s: unknown): number | null {
+  if (s == null) return null;
+  const raw = String(s).trim();
+  if (!raw) return null;
+  let t = raw.replace("Z", "+00:00").replace(" ", "T");
+  if (/[+-]\d{2}$/.test(t)) t += ":00";
+  const ms = Date.parse(t);
+  if (!Number.isFinite(ms)) return null;
+  return Math.floor(ms / 1000);
+}
+
+function categoryOf(title: string): string {
+  const blob = title.toLowerCase();
+  if (/weather|temperature|°c|celsius/.test(blob)) return "weather";
+  if (/bitcoin|ethereum|crypto|btc|eth|solana|up or down|microstrategy/.test(blob)) return "crypto";
+  if (/\bnfl\b|\bnba\b|soccer|mlb|ufc|esports|finals|premier|world cup|nhl|ncaa|fifa/.test(blob)) {
+    return "sports";
+  }
+  if (/fed|fomc|finance|econom|recession|rate|gdp|inflation/.test(blob)) return "finance";
+  if (/politic|election|president|nominate|trump|harris|inaugurat|senate|governor/.test(blob)) {
+    return "politics";
+  }
+  if (/iran|zelensky|war|gaza|ukraine|israel|ceasefire/.test(blob)) return "world";
+  return "cross";
+}
+
+async function fetchJson(url: string): Promise<unknown> {
+  const res = await fetch(url, { headers: UA, signal: AbortSignal.timeout(12_000) });
+  if (!res.ok) throw new Error(`http ${res.status}`);
+  return res.json();
+}
+
+type GammaMarket = {
+  question?: string;
+  closed?: boolean;
+  volumeNum?: number;
+  volume?: unknown;
+  outcomePrices?: unknown;
+  clobTokenIds?: unknown;
+  conditionId?: string;
+  createdAt?: string;
+  closedTime?: string;
+  endDate?: string;
+};
+
+async function loadClosedMarkets(): Promise<GammaMarket[]> {
+  const offsets = [0, 150, 400, 700];
+  const pages = await Promise.allSettled(
+    offsets.map((offset) =>
+      fetchJson(
+        `https://gamma-api.polymarket.com/markets?closed=true&limit=40&offset=${offset}&order=volumeNum&ascending=false`,
+      ),
+    ),
+  );
+  const byId = new Map<string, GammaMarket>();
+  for (const p of pages) {
+    if (p.status !== "fulfilled" || !Array.isArray(p.value)) continue;
+    for (const row of p.value as GammaMarket[]) {
+      const cid = String(row.conditionId ?? "");
+      if (cid && !byId.has(cid)) byId.set(cid, row);
+    }
+  }
+  return [...byId.values()];
+}
+
+async function loadHistory(token: string, startTs: number, endTs: number): Promise<PricePoint[]> {
+  const span = Math.min(endTs, startTs + HISTORY_WINDOW_SEC - 120);
+  if (span - startTs < 2 * 86400) return [];
+  try {
+    const j = (await fetchJson(
+      `https://clob.polymarket.com/prices-history?market=${token}&startTs=${startTs}&endTs=${span}&fidelity=${FIDELITY_MIN}`,
+    )) as { history?: PricePoint[] };
+    return (j.history ?? []).filter((pt) => Number.isFinite(pt.t) && Number.isFinite(pt.p));
+  } catch {
+    return [];
+  }
+}
+
+async function harvestResolved(): Promise<number> {
+  const sql = await getSql();
+  const existing = await sql<{ token_id: string }>`select token_id from bt_series`;
+  const have = new Set(existing.map((r) => r.token_id));
+  const markets = await loadClosedMarkets();
+  const jobs: Array<{
+    token: string;
+    conditionId: string;
+    question: string;
+    category: string;
+    resolved: 0 | 1;
+    volume: number;
+    created: number;
+    closed: number;
+  }> = [];
+
+  for (const m of markets) {
+    const q = String(m.question ?? "");
+    if (/up or down.*(5|15)\s*m|\b5m\b|\b15m\b|5[- ]?min|15[- ]?min/i.test(q)) continue;
+    const prices = jsonArr(m.outcomePrices).map(Number).filter((n) => Number.isFinite(n));
+    if (prices.length < 2) continue;
+    const y: 0 | 1 | null = prices[0] >= 0.98 ? 1 : prices[0] <= 0.02 ? 0 : null;
+    if (y == null) continue;
+    const tokens = jsonArr(m.clobTokenIds);
+    if (!tokens[0] || have.has(tokens[0])) continue;
+    const created = parseTs(m.createdAt);
+    const closed = parseTs(m.closedTime) ?? parseTs(m.endDate);
+    if (!created || !closed || closed - created < 3 * 86400) continue;
+    const volume = Number(m.volumeNum ?? m.volume ?? 0) || 0;
+    jobs.push({
+      token: tokens[0],
+      conditionId: String(m.conditionId ?? ""),
+      question: q,
+      category: categoryOf(q),
+      resolved: y,
+      volume,
+      created,
+      closed,
+    });
+  }
+
+  const cap = jobs.slice(0, 120);
+  let inserted = 0;
+  const chunk = 8;
+  for (let i = 0; i < cap.length; i += chunk) {
+    const slice = cap.slice(i, i + chunk);
+    const parts = await Promise.allSettled(
+      slice.map(async (job) => {
+        const points = await loadHistory(job.token, job.created, job.closed);
+        return { job, points };
+      }),
+    );
+    for (const p of parts) {
+      if (p.status !== "fulfilled" || p.value.points.length < 2) continue;
+      const { job, points } = p.value;
+      const payload = JSON.stringify(points);
+      await sql`
+        insert into bt_series (
+          token_id, condition_id, question, category, resolved, volume,
+          created_ts, closed_ts, n_points, points_json
+        ) values (
+          ${job.token}, ${job.conditionId}, ${job.question}, ${job.category}, ${job.resolved},
+          ${job.volume}, ${job.created}, ${job.closed}, ${points.length}, ${payload}
+        )
+        on conflict (token_id) do nothing
+      `;
+      inserted += 1;
+    }
+  }
+  return inserted;
+}
+
+async function loadSeries(): Promise<BtSeries[]> {
+  const sql = await getSql();
+  const rows = await sql<{
+    token_id: string;
+    condition_id: string;
+    question: string;
+    category: string;
+    resolved: number;
+    volume: number;
+    created_ts: number;
+    closed_ts: number;
+    points_json: string;
+  }>`
+    select token_id, condition_id, question, category, resolved, volume,
+           created_ts, closed_ts, points_json
+    from bt_series
+  `;
+  return rows.map((r) => {
+    let points: PricePoint[] = [];
+    try {
+      const parsed = JSON.parse(r.points_json) as PricePoint[];
+      if (Array.isArray(parsed)) points = parsed;
+    } catch {
+      points = [];
+    }
+    return {
+      tokenId: r.token_id,
+      conditionId: r.condition_id,
+      question: r.question,
+      category: r.category,
+      resolved: r.resolved === 1 ? 1 : 0,
+      volume: Number(r.volume) || 0,
+      createdTs: Number(r.created_ts),
+      closedTs: Number(r.closed_ts),
+      points,
+    };
+  });
+}
+
+async function persistRun(report: BacktestReport, notes: string): Promise<number> {
+  const sql = await getSql();
+  const rows = await sql<{ id: number }>`
+    insert into bt_runs (status, series_n, trade_n, robust_k, notes, report_json, finished_at)
+    values (
+      'ok',
+      ${report.seriesN},
+      ${report.tradeN},
+      ${report.robustK},
+      ${notes},
+      ${JSON.stringify(report)},
+      now()
+    )
+    returning id
+  `;
+  const summary = report.usable
+    ? `稳健 k=${report.robustK == null ? "n/a" : kLabel(report.robustK)}；样本内 ${report.isN} / 样本外 ${report.oosN}；等权样本外 ${(report.unit.oosMean * 100).toFixed(1)}¢。${report.reason}`
+    : report.reason;
+  await sql`
+    update strategies
+    set status = 'evaluated',
+        next_action = ${summary.slice(0, 240)}
+    where slug = 'favorite-longshot'
+  `;
+  await sql`
+    insert into evaluations (strategy_id, verdict, score, body)
+    select id,
+           ${report.usable && (report.robustK ?? 0) > 0 && report.unit.oosMean > 0 ? "pass_with_conditions" : "fail_conditions"},
+           ${report.usable ? 62 : 40},
+           ${summary}
+    from strategies where slug = 'favorite-longshot'
+      and not exists (
+        select 1 from evaluations e
+        where e.strategy_id = strategies.id and e.body = ${summary}
+      )
+  `;
+  return rows[0].id;
+}
+
+async function readBoard(): Promise<BacktestBoard> {
+  const sql = await getSql();
+  const runs = await sql<BacktestRun>`
+    select id, started_at::text as started_at, finished_at::text as finished_at,
+           status, series_n, trade_n, robust_k, notes
+    from bt_runs
+    order by id desc
+    limit 1
+  `;
+  const run = runs[0] ?? null;
+  if (!run) return { run: null, report: null };
+  const raw = await sql<{ report_json: string }>`select report_json from bt_runs where id = ${run.id}`;
+  let report: BacktestReport | null = null;
+  try {
+    report = JSON.parse(raw[0]?.report_json ?? "null") as BacktestReport;
+  } catch {
+    report = null;
+  }
+  return { run, report };
+}
+
+async function runNow(): Promise<BacktestBoard> {
+  const added = await harvestResolved();
+  const series = await loadSeries();
+  const report = runFavoriteLongshot(series);
+  const notes = `新采集 ${added} 条已结算序列，库存 ${series.length}。12h K 线，首 14 天窗口。`;
+  await persistRun(report, notes);
+  return readBoard();
+}
+
+export const getBacktestBoard = createServerFn({ method: "GET" }).handler(async () => {
+  try {
+    return await readBoard();
+  } catch (err) {
+    return {
+      run: null,
+      report: null,
+      error: err instanceof Error ? err.message : "回测表尚未就绪",
+    };
+  }
+});
+
+export const runFavoriteLongshotBt = createServerFn({ method: "POST" }).handler(async () => {
+  if (g.__orbitBtLock__) return g.__orbitBtLock__;
+  const work = (async () => {
+    try {
+      return await runNow();
+    } catch (err) {
+      const fallback = await readBoard().catch(() => ({ run: null, report: null }));
+      return {
+        ...fallback,
+        error: err instanceof Error ? err.message : "回测失败",
+      };
+    } finally {
+      g.__orbitBtLock__ = undefined;
+    }
+  })();
+  g.__orbitBtLock__ = work;
+  return work;
+});
