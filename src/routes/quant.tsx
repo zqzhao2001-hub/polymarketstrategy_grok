@@ -1130,8 +1130,8 @@ function PmxtPanel({
         <div>
           <h2 className="text-lg font-semibold tracking-tight">Kolberg · PMXT L2 回测</h2>
           <p className="mt-1 max-w-2xl text-sm leading-relaxed text-muted">
-            档案从 2026-02-21 起，不是 1 月。锁死每月 1 日 00:00 UTC。单小时超过 400MB 跳过，不改日子去挑小文件。
-            簿里全部 YES+NO，不限库存。Maker 挂买一，Taker 吃卖一，60 秒后再看。不下单。
+            档案从 2026-02-21 起。L2 压成每分钟买卖一。每月 1 日 00:00 UTC，800MB 以内都下，只跳过 404。
+            Maker 挂买一，Taker 吃卖一。Kalshi/体育/新闻不在这份档案里，跑了也是空。不下单。
           </p>
         </div>
         <Button onClick={() => void run()} disabled={busy}>
@@ -1164,7 +1164,7 @@ function PmxtPanel({
       {!report ? (
         <Card>
           <p className="text-sm leading-relaxed text-muted">
-            还没有跑过月历。点按钮按 2–8 月每月 1 日 00:00 下载 ≤400MB 的小时 L2。
+            还没有跑过月历。点按钮按 2–8 月每月 1 日整点下载 L2，压成 1 分钟买卖一。
           </p>
         </Card>
       ) : (

@@ -1,11 +1,14 @@
 #!/usr/bin/env node
 /** Locked monthly L2 sample. Not imported by the app. */
 import { execFile } from "node:child_process";
-import { mkdir, rm, stat, writeFile } from "node:fs/promises";
+import { createWriteStream } from "node:fs";
+import { mkdir, stat } from "node:fs/promises";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
-const MAX = 400 * 1024 * 1024;
+const MAX = 800 * 1024 * 1024;
 const HOURS = [
   ["v1", "2026-02-21T16"],
   ["v1", "2026-03-01T00"],
@@ -52,14 +55,13 @@ for (const [host, hour] of HOURS) {
     const existing = await stat(dest).catch(() => null);
     if (!existing || existing.size < 1000) {
       process.stderr.write(`GET ${hour} ${(bytes / 1048576).toFixed(1)}MB\n`);
-      const res = await fetch(url, { headers: UA, signal: AbortSignal.timeout(240_000) });
-      if (!res.ok) throw new Error(`http ${res.status}`);
-      const buf = Buffer.from(await res.arrayBuffer());
-      await writeFile(dest, buf);
-      bytes = buf.length;
+      const res = await fetch(url, { headers: UA, signal: AbortSignal.timeout(600_000) });
+      if (!res.ok || !res.body) throw new Error(`http ${res.status}`);
+      await pipeline(Readable.fromWeb(res.body), createWriteStream(dest));
+      bytes = (await stat(dest)).size;
     }
     const { stdout } = await execFileAsync("python3", ["scripts/pmxt_decode.py", dest], {
-      timeout: 180_000,
+      timeout: 300_000,
       maxBuffer: 32 * 1024 * 1024,
       cwd: process.cwd(),
     });
@@ -82,8 +84,7 @@ for (const [host, hour] of HOURS) {
       makerDelay: mean(makerD),
       takerDelay: mean(takerD),
     });
-    await rm(dest, { force: true }).catch(() => undefined);
-    process.stderr.write(`OK ${hour} pairs=${pairs.length}\n`);
+    process.stderr.write(`OK ${hour} pairs=${pairs.length} delay=${makerD.length}\n`);
   } catch (err) {
     rows.push({ hour, bytes, skip: err instanceof Error ? err.message.slice(0, 80) : "fail", pairN: 0 });
   }

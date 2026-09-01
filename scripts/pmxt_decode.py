@@ -44,6 +44,7 @@ class Book:
     def push(self, market: str, token: str, t: int, bid, ask, side: str | None = None):
         if not market or not token:
             return
+        t = t - (t % 60)
         if bid is None or ask is None:
             return
         self.tokens.add(token)
@@ -75,7 +76,7 @@ class Book:
             return
         ev = {"t": tnow, "yes": ya, "no": yb}
         if market not in self.first:
-            if abs(ya["t"] - yb["t"]) > 2:
+            if ya["t"] != yb["t"]:
                 return
             self.first[market] = ev
             return

@@ -14,7 +14,7 @@ export type LabRow = {
  *
  * Kolberg / PMXT (evan-kolberg/prediction-market-backtesting) is Polymarket
  * hourly L2 parquet (best bid/ask). It is not Kalshi L2, not Pinnacle, not
- * NWP members, not a news clock. Hours over 12MB are not downloaded here.
+ * Hourly L2 is sampled to 1-minute BBO. 404 hours are skipped.
  */
 export const LAB_QUEUE: LabRow[] = [
   {
@@ -70,16 +70,16 @@ export const LAB_QUEUE: LabRow[] = [
     name: "Maker 双边挂单",
     family: "套利",
     status: "next",
-    tape: "PMXT 小时 L2 买卖一",
-    note: "Kolberg 档案能用的部分。小时常 100MB+，这里只下一小时。",
+    tape: "PMXT L2 → 1 分钟买卖一",
+    note: "月历整点都下，只跳过 404。Maker/Taker 对照。不成交。",
   },
   {
     id: "negrisk-convert",
     name: "NegRisk 转换",
     family: "套利",
-    status: "blocked",
-    tape: "缺天气盘的连续买一",
-    note: "PMXT 有 L2，但公开小时几乎是加密/政治，对不上温度档。",
+    status: "next",
+    tape: "PMXT 1 分钟买一，对得上天气 token 才算",
+    note: "会跑。公开小时大多是加密/政治，对不上就记 0 对，不编边。",
   },
   {
     id: "kalshi-xarb",

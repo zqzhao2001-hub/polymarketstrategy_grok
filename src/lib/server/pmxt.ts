@@ -1,5 +1,8 @@
 import { execFile } from "node:child_process";
-import { mkdir, rm, stat, writeFile } from "node:fs/promises";
+import { createWriteStream } from "node:fs";
+import { mkdir, rm, stat } from "node:fs/promises";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
 import {
   emptyPmxtReport,
@@ -37,11 +40,11 @@ async function headHour(host: PmxtHost, hour: string): Promise<PmxtHourProbe> {
 }
 
 async function downloadHour(url: string, dest: string): Promise<number> {
-  const res = await fetch(url, { headers: UA, signal: AbortSignal.timeout(240_000) });
-  if (!res.ok) throw new Error(`http ${res.status}`);
-  const buf = Buffer.from(await res.arrayBuffer());
-  await writeFile(dest, buf);
-  return buf.length;
+  const res = await fetch(url, { headers: UA, signal: AbortSignal.timeout(600_000) });
+  if (!res.ok || !res.body) throw new Error(`http ${res.status}`);
+  await pipeline(Readable.fromWeb(res.body as never), createWriteStream(dest));
+  const s = await stat(dest);
+  return s.size;
 }
 
 export async function runPmxtIngest(): Promise<PmxtReport> {
@@ -81,7 +84,7 @@ export async function runPmxtIngest(): Promise<PmxtReport> {
         makerDelay: 0,
         takerDelay: 0,
         bytes: probe.bytes,
-        skipped: `>${(PMXT_MAX_HOUR_BYTES / 1_048_576).toFixed(0)}MB，本实验室不整段下载`,
+        skipped: `>${(PMXT_MAX_HOUR_BYTES / 1_048_576).toFixed(0)}MB，超出本实验室磁盘上限`,
       });
       continue;
     }
@@ -96,7 +99,7 @@ export async function runPmxtIngest(): Promise<PmxtReport> {
         bytes = existing.size;
       }
       const { stdout } = await execFileAsync("python3", ["scripts/pmxt_decode.py", dest], {
-        timeout: 180_000,
+        timeout: 300_000,
         maxBuffer: 32 * 1024 * 1024,
         cwd: process.cwd(),
       });
@@ -160,8 +163,11 @@ export async function runPmxtIngest(): Promise<PmxtReport> {
         "L2 买卖一，不用中间价",
         "taker 未知 token 按 4% 曲线，maker 费 0",
         "每月 1 日 00:00 UTC，档案起点 2026-02-21T16",
-        "单小时 >400MB 或 404 跳过，不改日历去挑小文件",
-        "每市场第一根齐边快照 + 60 秒后，不成交假设",
+        "L2 压成每分钟最后一档买卖一",
+        "taker 未知 token 按 4% 曲线，maker 费 0",
+        "每月 1 日 00:00 UTC，档案起点 2026-02-21T16",
+        "只跳过 404/空；800MB 以内整点都下",
+        "每市场第一根齐边分钟 + 下一分钟，不成交",
       ],
     },
     probed,

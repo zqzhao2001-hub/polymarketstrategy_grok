@@ -11,11 +11,11 @@ import { complementNet } from "./engine.ts";
  *   taker fee = 4% if token unknown (finance/politics curve)
  *   maker fee = 0
  *   static latency 75ms
- *   L2 best bid/ask, not mid
- *   delay tape = 60s
+ *   L2 last bid/ask each minute, not mid
+ *   delay tape = 60s (next 1-minute bar)
  *   calendar = 1st of month 00:00 UTC, Feb 2026–Aug 2026
- *   skip hours > 400MB (lab cannot load) or 404
- *   first complete YES+NO snapshot in the hour, then +60s
+ *   skip only 404/empty; hours up to 800MB are downloaded and sampled to 1 minute
+ *   first complete YES+NO minute in the hour, then +60s
  *
  * Swept: nothing. Archive starts 2026-02-21, not 2026-01-01.
  * Full every-hour replay is ~TB and is not this lab.
@@ -24,7 +24,7 @@ export const PMXT_V1 = "https://r2.pmxt.dev";
 export const PMXT_V2 = "https://r2v2.pmxt.dev";
 export const PMXT_START = "2026-02-21T16";
 export const PMXT_LATENCY_MS = 75;
-export const PMXT_MAX_HOUR_BYTES = 400 * 1024 * 1024;
+export const PMXT_MAX_HOUR_BYTES = 800 * 1024 * 1024;
 export type PmxtHost = "v1" | "v2";
 /** A priori monthly sample. Not the smallest hour after peeking. */
 export const PMXT_LOCKED_HOURS: Array<{ host: PmxtHost; hour: string }> = [
@@ -40,18 +40,19 @@ export const PMXT_LOCKED_HOURS: Array<{ host: PmxtHost; hour: string }> = [
 export const PMXT_PLAN = {
   window: "2026-02-21T16 → 档案最后一小时（现在约 08-08）",
   calendar: "每月 1 日 00:00 UTC；2 月用档案起点 02-21T16",
-  capMb: 400,
+  capMb: 800,
   families: [
     "Maker 双边：1 − bidY − bidN，费 0",
     "Taker 拆合：吃两边卖一，未知 token 4%",
     "长尾 / 天气 nowcast 不改，仍用 1 分钟中间价",
   ],
   rules: [
+    "L2 压成每分钟最后一档买卖一",
     "恰好 2 个 token，买一之和 0.50–1.15",
-    "第一根齐边快照 + 60 秒后",
-    ">400MB 或 404 记跳过，不改日子",
+    "第一根齐边分钟 + 下一分钟",
+    "只跳过 404/空文件，800MB 以内整点都下",
     "不成交、不下单",
-    "至少 3 个有成交月才谈可观察；Taker 已在中间价证伪，L2 只做对照",
+    "Kalshi / 体育 / 新闻 / 集合预报：L2 档案里没有这些源，跑了也是空",
   ],
 } as const;
 
@@ -228,11 +229,11 @@ export function emptyPmxtReport(reason: string): PmxtReport {
       latencyMs: PMXT_LATENCY_MS,
       swept: "nothing",
       locked: [
-        "L2 买卖一，不用中间价",
+        "L2 压成每分钟最后一档买卖一",
         "taker 未知 token 按 4% 曲线，maker 费 0",
         "每月 1 日 00:00 UTC，档案起点 2026-02-21T16",
-        "单小时 >400MB 或 404 跳过，不改日历去挑小文件",
-        "每市场第一根齐边快照 + 60 秒后，不成交假设",
+        "只跳过 404/空；800MB 以内整点都下",
+        "每市场第一根齐边分钟 + 下一分钟，不成交",
       ],
     },
     probed: [],
