@@ -32,7 +32,7 @@ import type { ComplementReport } from "@/lib/quant/complement";
 import type { NowcastReport } from "@/lib/quant/weather-bt";
 import type { NegRiskReport } from "@/lib/quant/negrisk";
 import type { LadderReport } from "@/lib/quant/ladder-bt";
-import { LAB_QUEUE } from "@/lib/quant/lab-queue";
+import { LAB_QUEUE, type LabStatus } from "@/lib/quant/lab-queue";
 import { BacktestOverview } from "@/components/bt-overview";
 
 export const Route = createFileRoute("/quant")({
@@ -794,49 +794,63 @@ function LabQueue({
   ladder: LadderReport | null | undefined;
   pmxt: PmxtReport | null | undefined;
 }) {
-  const live: Record<string, string> = {};
+  const live: Record<string, { status?: LabStatus; note: string }> = {};
   if (longshot) {
     const fin = longshot.categories.find((c) => c.category === "finance");
-    if (fin) {
-      const k = fin.walk.robustK;
-      live["favorite-longshot"] = `金融稳健 k=${k == null || k === 0 ? "0" : kLabel(k)}，等权 ${cents(fin.unitMean)}`;
-    } else {
-      live["favorite-longshot"] = `稳健 k=${longshot.robustK == null || longshot.robustK === 0 ? "0" : kLabel(longshot.robustK)}`;
-    }
+    live["favorite-longshot"] = {
+      status: "tested",
+      note: fin
+        ? `金融稳健 k=${fin.walk.robustK == null || fin.walk.robustK === 0 ? "0" : kLabel(fin.walk.robustK)}，等权 ${cents(fin.unitMean)}`
+        : `稳健 k=${longshot.robustK == null || longshot.robustK === 0 ? "0" : kLabel(longshot.robustK)}`,
+    };
   }
   if (complement) {
-    live["complement_taker"] = complement.tradable
-      ? `可观察 ${cents(complement.liveDelayMean)}`
-      : `60 秒后 ${cents(complement.liveDelayMean)}，不可下单`;
+    live["complement_taker"] = {
+      status: "tested",
+      note: complement.tradable
+        ? `可观察 ${cents(complement.liveDelayMean)}`
+        : `60 秒后 ${cents(complement.liveDelayMean)}，不可下单`,
+    };
   }
   if (nowcast) {
-    live["weather-nowcast"] = nowcast.tradable
-      ? `观察 ${cents(nowcast.delayMean)} · ${nowcast.tradeN} 笔`
-      : nowcast.reason.slice(0, 48);
+    live["weather-nowcast"] = {
+      status: "tested",
+      note: nowcast.tradable
+        ? `观察 ${cents(nowcast.delayMean)} · ${nowcast.tradeN} 笔`
+        : nowcast.reason.slice(0, 72),
+    };
   }
   if (negrisk) {
-    live["negrisk-weather"] = `完整集合 ${negrisk.completeN}/${negrisk.eventN} · 缺口 ${negrisk.tradeN}`;
+    live["negrisk-weather"] = {
+      status: "tested",
+      note: `完整集合 ${negrisk.completeN}/${negrisk.eventN} · 缺口 ${negrisk.tradeN}。费后贴 $1，不是缺档。`,
+    };
   }
   if (ladder) {
-    live["weather-ladder"] = ladder.tradable
-      ? `观察 ${cents(ladder.delayMean)} · ${ladder.tradeN} 笔`
-      : ladder.reason.slice(0, 52);
+    live["weather-ladder"] = {
+      status: "tested",
+      note: ladder.tradable
+        ? `观察 ${cents(ladder.delayMean)} · ${ladder.tradeN} 套`
+        : ladder.reason.slice(0, 72),
+    };
   }
-  if (pmxt) {
-    live["maker-complement"] = pmxt.pairN
-      ? `Maker 60s ${cents(pmxt.makerDelayMean)} · ${pmxt.pairN} 对`
-      : pmxt.reason.slice(0, 56);
+  if (pmxt && pmxt.pairN > 0) {
+    live["maker-complement"] = {
+      status: "tested",
+      note: `Maker 60s ${cents(pmxt.makerDelayMean)} · ${pmxt.pairN} 对 · ${pmxt.sampleHour ?? ""}（不成交）`,
+    };
   }
-  const tone = (s: string) =>
+  const tone = (s: LabStatus) =>
     s === "tested" ? "text-ok" : s === "next" ? "text-accent" : "text-subtle";
-  const label = (s: string) => (s === "tested" ? "已回测" : s === "next" ? "这一刀" : "缺数据");
+  const label = (s: LabStatus) => (s === "tested" ? "已回测" : s === "next" ? "这一刀" : "缺数据");
 
   return (
     <section className="min-w-0 space-y-3">
       <div>
         <h2 className="text-lg font-semibold tracking-tight">实验室队列</h2>
         <p className="mt-1 max-w-2xl text-sm leading-relaxed text-muted">
-          四十张记分卡里，只有带 1 分钟中间价、且不需要前瞻的才能回测。其余不是偷懒，是编出来的边不能信。
+          Kolberg/PMXT 只给 Polymarket 小时 L2 买卖一。Kalshi、体育赔率、新闻时钟、天气成员工它都没有。
+          缺数据的行不是没接仓库，是仓库里本来就没有那种带。
         </p>
       </div>
       <div className="overflow-x-auto rounded-xl border border-border">
@@ -851,15 +865,19 @@ function LabQueue({
             </tr>
           </thead>
           <tbody>
-            {LAB_QUEUE.map((row) => (
-              <tr key={row.id} className="border-t border-border">
-                <td className="px-3 py-2 text-fg">{row.name}</td>
-                <td className="px-3 py-2 text-muted">{row.family}</td>
-                <td className={`px-3 py-2 font-medium ${tone(row.status)}`}>{label(row.status)}</td>
-                <td className="px-3 py-2 text-subtle">{row.tape}</td>
-                <td className="px-3 py-2 text-muted">{live[row.id] ?? row.note}</td>
-              </tr>
-            ))}
+            {LAB_QUEUE.map((row) => {
+              const overlay = live[row.id];
+              const status = overlay?.status ?? row.status;
+              return (
+                <tr key={row.id} className="border-t border-border">
+                  <td className="px-3 py-2 text-fg">{row.name}</td>
+                  <td className="px-3 py-2 text-muted">{row.family}</td>
+                  <td className={`px-3 py-2 font-medium ${tone(status)}`}>{label(status)}</td>
+                  <td className="px-3 py-2 text-subtle">{row.tape}</td>
+                  <td className="px-3 py-2 text-muted">{overlay?.note ?? row.note}</td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>
