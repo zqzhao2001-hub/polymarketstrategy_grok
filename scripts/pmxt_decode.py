@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sys
 
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 
@@ -112,6 +113,10 @@ class Book:
 def decode_v1(pf: pq.ParquetFile, book: Book, want: set[str] | None) -> None:
     for i in range(pf.num_row_groups):
         table = pf.read_row_group(i, columns=["update_type", "data", "market_id"])
+        try:
+            table = table.filter(pc.equal(table.column("update_type"), "book_snapshot"))
+        except Exception:
+            pass
         kinds = table.column("update_type")
         data = table.column("data")
         mids = table.column("market_id")
@@ -159,37 +164,31 @@ def _bbo(bids, asks):
     return top(bids, 0), top(asks, 0)
 
 
-def decode_v2(pf: pq.ParquetFile, book: Book, want: set[str] | None) -> None:
-    names = set(pf.schema_arrow.names)
-    cols = [c for c in ["event_type", "asset_id", "market", "timestamp", "best_bid", "best_ask", "bids", "asks"] if c in names]
-    for i in range(pf.num_row_groups):
-        table = pf.read_row_group(i, columns=cols)
-        kinds = table.column("event_type")
-        tokens = table.column("asset_id")
-        mids = table.column("market")
-        ts = table.column("timestamp")
-        bb = table.column("best_bid") if "best_bid" in cols else None
-        ba = table.column("best_ask") if "best_ask" in cols else None
-        depth_b = table.column("bids") if "bids" in cols else None
-        depth_a = table.column("asks") if "asks" in cols else None
-        for r in range(table.num_rows):
-            if str(kinds[r].as_py() or "") != "book":
-                continue
-            token = str(tokens[r].as_py() or "")
-            if not token:
-                continue
-            if want is not None and token not in want:
-                continue
-            mid = mids[r].as_py()
-            if isinstance(mid, (bytes, bytearray)):
-                mid = mid.decode("utf-8", "ignore")
-            bid, ask = _bbo(
-                bb[r].as_py() if bb is not None else None,
-                ba[r].as_py() if ba is not None else None,
-            )
-            if (bid is None or ask is None) and depth_b is not None:
-                bid, ask = _bbo(depth_b[r].as_py(), depth_a[r].as_py() if depth_a is not None else None)
-            book.push(str(mid or ""), token, _ts(ts[r].as_py()), bid, ask)
+def decode_v2(path: str, book: Book, want: set[str] | None) -> None:
+    import duckdb
+
+    con = duckdb.connect(":memory:")
+    rows = con.execute(
+        """
+        SELECT
+          CAST(asset_id AS VARCHAR) AS token,
+          CAST(epoch(date_trunc('minute', CAST(timestamp AS TIMESTAMPTZ))) AS BIGINT) AS minute,
+          CAST(arg_max(best_bid, timestamp) AS DOUBLE) AS bid,
+          CAST(arg_max(best_ask, timestamp) AS DOUBLE) AS ask,
+          arg_max(market, timestamp) AS market
+        FROM read_parquet(?)
+        WHERE best_bid IS NOT NULL AND best_ask IS NOT NULL
+        GROUP BY 1, 2
+        ORDER BY minute
+        """,
+        [path],
+    ).fetchall()
+    for token, minute, bid, ask, mid in rows:
+        if want is not None and token not in want:
+            continue
+        if isinstance(mid, (bytes, bytearray)):
+            mid = mid.decode("utf-8", "ignore")
+        book.push(str(mid or ""), str(token or ""), int(minute or 0), _num(bid), _num(ask))
 
 
 def main() -> int:
@@ -204,7 +203,7 @@ def main() -> int:
     if "data" in names and "update_type" in names:
         decode_v1(pf, book, want)
     elif "event_type" in names and "best_bid" in names:
-        decode_v2(pf, book, want)
+        decode_v2(path, book, want)
     else:
         print("{}", file=sys.stderr)
         return 2
