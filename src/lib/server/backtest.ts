@@ -1048,16 +1048,29 @@ async function stampPersist(iem: Map<string, PricePoint[]>): Promise<number> {
   return filled;
 }
 
-async function harvestPersistFcst(): Promise<{ filled: number; iem: string }> {
+async function harvestPersistFcst(): Promise<{ filled: number; obs: number; iem: string }> {
   await ensureTapeColumns();
   const today = ymdInZone(Math.floor(Date.now() / 1000), "UTC");
   const iem = new Map<string, PricePoint[]>();
   for (const book of WX_BOOKS) {
-    iem.set(book.station, await loadIem(book.station, "2025-01-01", today));
+    iem.set(book.station, await loadIem(book.station, "2024-09-01", today));
+  }
+  const sql = await getSql();
+  const series = await loadSeries();
+  const stationOf = new Map<string, string>(WX_BOOKS.map((b) => [b.city, b.station]));
+  let obs = 0;
+  for (const s of series) {
+    if (s.category !== "weather" || !s.wxCity || !s.wxDate) continue;
+    if ((s.wxObs?.length ?? 0) >= 4) continue;
+    const day = obsOnDay(iem.get(stationOf.get(s.wxCity) ?? "") ?? [], s.wxDate, s.wxTz || "UTC");
+    if (day.length < 4) continue;
+    await sql`update bt_series set wx_obs_json = ${JSON.stringify(day)} where token_id = ${s.tokenId}`;
+    obs += 1;
   }
   const filled = await stampPersist(iem);
   return {
     filled,
+    obs,
     iem: [...iem.entries()].map(([k, v]) => `${k}:${v.length}`).join(" "),
   };
 }
@@ -1220,9 +1233,11 @@ async function rememberOverview(board: BacktestBoard): Promise<void> {
   }
 }
 
-async function readBoard(): Promise<BacktestBoard> {
-  const hit = g.__orbitBoardCache__;
-  if (hit && Date.now() - hit.at < 20_000) return hit.board;
+async function readBoard(fresh = false): Promise<BacktestBoard> {
+  if (!fresh) {
+    const hit = g.__orbitBoardCache__;
+    if (hit && Date.now() - hit.at < 20_000) return hit.board;
+  }
   const sql = await getSql();
   const runs = await sql<BacktestRun>`
     select id, started_at::text as started_at, finished_at::text as finished_at,
@@ -1286,7 +1301,7 @@ async function runNow(): Promise<BacktestBoard> {
     complement,
     `随主带采 NO 腿 ${noN}。两边齐 ${complement.pairN}/${series.length}。`,
   );
-  return readBoard();
+  return readBoard(true);
 }
 
 async function runComplementNow(): Promise<BacktestBoard> {
@@ -1300,7 +1315,7 @@ async function runComplementNow(): Promise<BacktestBoard> {
   const complement = runComplement(series);
   const notes = `采 NO 腿 ${filled} 条。两边齐 ${complement.pairN}/${series.length}。信号 ${complement.signalN}（非加密 ${complement.liveN}，加密 ${complement.cryptoN}）。`;
   await persistComplement(complement, notes);
-  return readBoard();
+  return readBoard(true);
 }
 
 async function runFocusNow(): Promise<BacktestBoard> {
@@ -1311,7 +1326,7 @@ async function runFocusNow(): Promise<BacktestBoard> {
   const notes = `加金融 ${finance}（新序列 ${added}，体育 ${sports}）。库存 ${series.length}。20¢/80¢ 不改，只验证金融账本的 k。`;
   await persistRun(report, notes);
   await persistComplement(complement, notes);
-  return readBoard();
+  return readBoard(true);
 }
 
 async function runNowcastNow(): Promise<BacktestBoard> {
@@ -1323,7 +1338,7 @@ async function runNowcastNow(): Promise<BacktestBoard> {
     .join("、");
   const notes = `天气 ${added} 条（${cityNote || "无新"}）。昨日最高 ${persist}。IEM ${iem} 候选 ${jobs}。库存天气 ${nowcast.seriesN}，信号 ${nowcast.tradeN}。3¢/METAR 不改。`;
   await persistNowcast(nowcast, notes);
-  return readBoard();
+  return readBoard(true);
 }
 
 async function persistNegRisk(report: NegRiskReport, notes: string): Promise<void> {
@@ -1355,7 +1370,7 @@ async function runNegRiskNow(): Promise<BacktestBoard> {
   const negrisk = runNegRisk(series);
   const notes = `补齐温度档 ${added} 条，涉及 ${events} 日。完整集合 ${negrisk.completeN}/${negrisk.eventN}，缺口 ${negrisk.tradeN}。0.2¢ 不改。`;
   await persistNegRisk(negrisk, notes);
-  return readBoard();
+  return readBoard(true);
 }
 
 export const getBtOverview = createServerFn({ method: "GET" }).handler(async (): Promise<FamilyViz[]> => {
@@ -1534,9 +1549,9 @@ export const runDataFillBt = createServerFn({ method: "POST" }).handler(async ()
       const persist = await harvestPersistFcst();
       const series = await loadSeries();
       const nowcast = runNowcast(series);
-      const notes = `昨日站最高 ${persist.filled} 条。IEM ${persist.iem}。不用当日观测当预报。`;
+      const notes = `补观测 ${persist.obs} 条，昨日最高 ${persist.filled}。IEM ${persist.iem}。不用当日观测当预报。`;
       await persistNowcast(nowcast, notes);
-      return await readBoard();
+      return await readBoard(true);
     } catch (err) {
       const fallback = await readBoard().catch(() => ({
         run: null,
@@ -1573,7 +1588,7 @@ export const runPmxtBt = createServerFn({ method: "POST" }).handler(async () => 
             next_action = ${pmxt.reason.slice(0, 240)}
         where slug = 'backtest-nautilus'
       `;
-      return await readBoard();
+      return await readBoard(true);
     } catch (err) {
       const fallback = await readBoard().catch(() => ({
         run: null,

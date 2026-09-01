@@ -635,7 +635,7 @@ function WeatherPanel({
             {busy ? "采集并回测中…" : "采天气并回测 nowcast"}
           </Button>
           <Button variant="ghost" onClick={() => void fill()} disabled={busy}>
-            补昨日最高温
+            补观测并回测
           </Button>
         </div>
       </div>
