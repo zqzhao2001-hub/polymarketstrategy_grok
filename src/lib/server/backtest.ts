@@ -1579,7 +1579,7 @@ export const runPmxtBt = createServerFn({ method: "POST" }).handler(async () => 
   const work = (async () => {
     try {
       const series = await loadSeries();
-      const pmxt = await runPmxtIngest(series);
+      const pmxt = await runPmxtIngest();
       g.__orbitPmxtReport__ = pmxt;
       const sql = await getSql();
       await sql`

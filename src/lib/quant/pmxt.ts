@@ -8,19 +8,33 @@ import { complementNet } from "./engine.ts";
  * uses (r2.pmxt.dev / r2v2.pmxt.dev) and the locked execution numbers.
  *
  * Locked (from their execution-modeling docs, not swept):
- *   taker fee = official curve
+ *   taker fee = 4% if token unknown (finance/politics curve)
  *   maker fee = 0
  *   static latency 75ms
- *   L2 book, not mid
- *   delay tape = 60s, same as the mid complement family
+ *   L2 best bid/ask, not mid
+ *   delay tape = 60s
+ *   calendar = 1st of month 00:00 UTC, Feb 2026–Aug 2026
+ *   skip hours > 400MB (lab cannot load) or 404
+ *   first complete YES+NO snapshot in the hour, then +60s
  *
- * Swept: nothing. One hour is a research backtest, not a live book.
+ * Swept: nothing. Archive starts 2026-02-21, not 2026-01-01.
+ * Full every-hour replay is ~TB and is not this lab.
  */
 export const PMXT_V1 = "https://r2.pmxt.dev";
 export const PMXT_V2 = "https://r2v2.pmxt.dev";
 export const PMXT_START = "2026-02-21T16";
 export const PMXT_LATENCY_MS = 75;
-export const PMXT_MAX_HOUR_BYTES = 12 * 1024 * 1024;
+export const PMXT_MAX_HOUR_BYTES = 400 * 1024 * 1024;
+/** A priori monthly sample. Not the smallest hour after peeking. */
+export const PMXT_LOCKED_HOURS: Array<{ host: PmxtHost; hour: string }> = [
+  { host: "v1", hour: "2026-02-21T16" },
+  { host: "v1", hour: "2026-03-01T00" },
+  { host: "v1", hour: "2026-04-01T00" },
+  { host: "v2", hour: "2026-05-01T00" },
+  { host: "v2", hour: "2026-06-01T00" },
+  { host: "v2", hour: "2026-07-01T00" },
+  { host: "v2", hour: "2026-08-01T00" },
+];
 
 export type PmxtHost = "v1" | "v2";
 
@@ -66,6 +80,17 @@ export type PmxtMakerRow = {
   takerDelay: number | null;
 };
 
+export type PmxtMonthRow = {
+  month: string;
+  hour: string;
+  pairN: number;
+  makerSame: number;
+  makerDelay: number;
+  takerDelay: number;
+  bytes: number;
+  skipped: string | null;
+};
+
 export type PmxtReport = {
   protocol: {
     strategy: "pmxt-l2";
@@ -86,6 +111,7 @@ export type PmxtReport = {
   takerSameMean: number;
   takerDelayMean: number;
   makerSurvive: number;
+  months: PmxtMonthRow[];
   snaps: PmxtSnap[];
   tradable: boolean;
   reason: string;
@@ -186,10 +212,10 @@ export function emptyPmxtReport(reason: string): PmxtReport {
       swept: "nothing",
       locked: [
         "L2 买卖一，不用中间价",
-        "taker 官方费用曲线，maker 费 0",
-        "静态延迟 75ms",
-        "60 秒后看边是否还在",
-        "一小时样本，不成交假设",
+        "taker 未知 token 按 4% 曲线，maker 费 0",
+        "每月 1 日 00:00 UTC，档案起点 2026-02-21T16",
+        "单小时 >400MB 或 404 跳过，不改日历去挑小文件",
+        "每市场第一根齐边快照 + 60 秒后，不成交假设",
       ],
     },
     probed: [],
@@ -204,6 +230,7 @@ export function emptyPmxtReport(reason: string): PmxtReport {
     takerSameMean: 0,
     takerDelayMean: 0,
     makerSurvive: 0,
+    months: [],
     snaps: [],
     tradable: false,
     reason,

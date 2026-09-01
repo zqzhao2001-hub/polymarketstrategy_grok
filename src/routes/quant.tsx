@@ -1129,19 +1129,19 @@ function PmxtPanel({
         <div>
           <h2 className="text-lg font-semibold tracking-tight">Kolberg · PMXT L2 回测</h2>
           <p className="mt-1 max-w-2xl text-sm leading-relaxed text-muted">
-            用已下载的那一小时买卖一，对库存里对得上的 YES+NO。Maker 挂双边买一；Taker 吃双边卖一。
-            假设两边都成交，60 秒后再看。不下单。
+            档案从 2026-02-21 起，不是 1 月。锁死每月 1 日 00:00 UTC。单小时超过 400MB 跳过，不改日子去挑小文件。
+            簿里全部 YES+NO，不限库存。Maker 挂买一，Taker 吃卖一，60 秒后再看。不下单。
           </p>
         </div>
         <Button onClick={() => void run()} disabled={busy}>
-          {busy ? "回测这一小时…" : "用这一小时回测"}
+          {busy ? "按月下载 L2…" : "按月历跑 L2"}
         </Button>
       </div>
       {err ? <p className="text-sm text-danger">{err}</p> : null}
       {!report ? (
         <Card>
           <p className="text-sm leading-relaxed text-muted">
-            还没有探过。点按钮 HEAD 各月小时，并下载小于 12MB 的那一小时，解出买卖一。
+            还没有跑过月历。点按钮按 2–8 月每月 1 日 00:00 下载 ≤400MB 的小时 L2。
           </p>
         </Card>
       ) : (
@@ -1155,6 +1155,41 @@ function PmxtPanel({
           <Card className="border-warn/40">
             <p className="text-sm leading-relaxed text-fg">{report.reason}</p>
             <p className="mt-2 text-xs text-subtle">延迟 {report.protocol.latencyMs}ms · 扫过 {report.protocol.swept}</p>
+          </Card>
+          <Card>
+            <h3 className="text-sm font-medium">按月 L2</h3>
+            <div className="mt-3 overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="text-subtle">
+                  <tr>
+                    <th className="px-2 py-2">月</th>
+                    <th className="px-2 py-2">小时</th>
+                    <th className="px-2 py-2">对</th>
+                    <th className="px-2 py-2">Maker 60s</th>
+                    <th className="px-2 py-2">Taker 60s</th>
+                    <th className="px-2 py-2">说明</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(report.months ?? []).map((m) => (
+                    <tr key={m.hour} className="border-t border-border">
+                      <td className="px-2 py-2 font-mono">{m.month.slice(2)}</td>
+                      <td className="px-2 py-2 font-mono">{m.hour.slice(8)}</td>
+                      <td className="px-2 py-2 font-mono">{m.pairN}</td>
+                      <td className={`px-2 py-2 font-mono ${m.skipped ? "text-subtle" : m.makerDelay > 0 ? "text-ok" : "text-danger"}`}>
+                        {m.skipped ? "—" : cents(m.makerDelay)}
+                      </td>
+                      <td className={`px-2 py-2 font-mono ${m.skipped ? "text-subtle" : m.takerDelay > 0 ? "text-ok" : "text-danger"}`}>
+                        {m.skipped ? "—" : cents(m.takerDelay)}
+                      </td>
+                      <td className="px-2 py-2 text-subtle">
+                        {m.skipped ?? `${(m.bytes / 1_048_576).toFixed(0)}MB`}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </Card>
           <Card>
             <h3 className="text-sm font-medium">小时覆盖（HEAD）</h3>

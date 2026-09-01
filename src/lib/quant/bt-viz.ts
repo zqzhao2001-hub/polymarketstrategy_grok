@@ -141,9 +141,13 @@ export function familiesFromBoard(bt: BacktestBoardLite): FamilyViz[] {
       delayLabel: "60 秒后",
       verdict: "thin",
       note: px.reason.slice(0, 72),
-      months: px.sampleHour
-        ? [{ month: px.sampleHour.slice(0, 7), delay: px.makerDelayMean, same: px.makerSameMean, n: px.pairN }]
-        : [],
+      months: px.months?.length
+        ? px.months
+            .filter((m) => m.pairN > 0)
+            .map((m) => ({ month: m.month, delay: m.makerDelay, same: m.makerSame, n: m.pairN }))
+        : px.sampleHour
+          ? [{ month: px.sampleHour.slice(0, 7), delay: px.makerDelayMean, same: px.makerSameMean, n: px.pairN }]
+          : [],
     });
   }
   return out;

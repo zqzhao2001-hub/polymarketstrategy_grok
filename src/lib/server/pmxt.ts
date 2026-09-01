@@ -1,34 +1,23 @@
 import { execFile } from "node:child_process";
-import { mkdir, stat, writeFile } from "node:fs/promises";
+import { mkdir, rm, stat, writeFile } from "node:fs/promises";
 import { promisify } from "node:util";
-import { feeRateOf } from "@/lib/quant/engine";
 import {
   emptyPmxtReport,
   hourUrl,
+  PMXT_LOCKED_HOURS,
   PMXT_MAX_HOUR_BYTES,
   scorePmxtPairs,
   summarizeMaker,
   type PmxtHost,
   type PmxtHourProbe,
+  type PmxtMonthRow,
   type PmxtPair,
   type PmxtReport,
   type PmxtSnap,
 } from "@/lib/quant/pmxt";
-import type { BtSeries } from "@/lib/quant/backtest";
 
 const execFileAsync = promisify(execFile);
 const UA = { "User-Agent": "prediction-market-backtesting/1.0" };
-
-const GRID: Array<{ host: PmxtHost; hour: string }> = [
-  { host: "v1", hour: "2026-02-21T16" },
-  { host: "v1", hour: "2026-03-01T00" },
-  { host: "v2", hour: "2026-05-01T00" },
-  { host: "v2", hour: "2026-06-01T00" },
-  { host: "v2", hour: "2026-07-01T00" },
-  { host: "v2", hour: "2026-08-01T00" },
-  { host: "v2", hour: "2026-08-15T00" },
-  { host: "v2", hour: "2026-08-30T00" },
-];
 
 async function headHour(host: PmxtHost, hour: string): Promise<PmxtHourProbe> {
   const url = hourUrl(host, hour);
@@ -48,73 +37,119 @@ async function headHour(host: PmxtHost, hour: string): Promise<PmxtHourProbe> {
 }
 
 async function downloadHour(url: string, dest: string): Promise<number> {
-  const res = await fetch(url, { headers: UA, signal: AbortSignal.timeout(90_000) });
+  const res = await fetch(url, { headers: UA, signal: AbortSignal.timeout(240_000) });
   if (!res.ok) throw new Error(`http ${res.status}`);
   const buf = Buffer.from(await res.arrayBuffer());
   await writeFile(dest, buf);
   return buf.length;
 }
 
-export async function runPmxtIngest(series: BtSeries[]): Promise<PmxtReport> {
-  const probed = await Promise.all(GRID.map((g) => headHour(g.host, g.hour)));
-  const sample = probed.find((p) => p.ok && p.bytes != null && p.bytes > 0 && p.bytes <= PMXT_MAX_HOUR_BYTES);
-  const live = probed.filter((p) => p.ok);
-
-  if (!sample) {
-    const report = emptyPmxtReport(
-      live.length
-        ? `PMXT 档案通了 ${live.length} 小时，但最小小时仍超过 ${PMXT_MAX_HOUR_BYTES / 1_048_576}MB，这一层实验室不整段下载。`
-        : "PMXT 小时档案探测失败。",
-    );
-    report.probed = probed;
-    return report;
-  }
+export async function runPmxtIngest(): Promise<PmxtReport> {
+  const probed = await Promise.all(PMXT_LOCKED_HOURS.map((g) => headHour(g.host, g.hour)));
+  const months: PmxtMonthRow[] = [];
+  let rowN = 0;
+  let tokenN = 0;
+  let pairN = 0;
+  let sampleHour: string | null = null;
+  let sampleBytes = 0;
+  const allRows: ReturnType<typeof scorePmxtPairs> = [];
+  let snaps: PmxtSnap[] = [];
 
   await mkdir("/tmp/pmxt", { recursive: true });
-  const dest = `/tmp/pmxt/${sample.hour.replaceAll(":", "")}.parquet`;
-  let bytes = sample.bytes ?? 0;
-  const existing = await stat(dest).catch(() => null);
-  if (!existing || existing.size < 1000) {
-    bytes = await downloadHour(sample.url, dest);
-  } else {
-    bytes = existing.size;
-  }
-  const want = [
-    ...new Set(series.flatMap((s) => [s.tokenId, s.noTokenId].filter((x): x is string => Boolean(x)))),
-  ].slice(0, 400);
-  const feeByToken = new Map<string, number>();
-  for (const s of series) {
-    const r = feeRateOf(s.category);
-    feeByToken.set(s.tokenId, r);
-    if (s.noTokenId) feeByToken.set(s.noTokenId, r);
-  }
-  let decoded: { rowN: number; tokenN: number; matchedN: number; snaps: PmxtSnap[]; pairs: PmxtPair[] } = {
-    rowN: 0,
-    tokenN: 0,
-    matchedN: 0,
-    snaps: [],
-    pairs: [],
-  };
-  try {
-    const { stdout } = await execFileAsync(
-      "python3",
-      ["scripts/pmxt_decode.py", dest, want.join(",")],
-      { timeout: 90_000, maxBuffer: 16 * 1024 * 1024, cwd: process.cwd() },
-    );
-    decoded = JSON.parse(stdout) as typeof decoded;
-  } catch (err) {
-    const report = emptyPmxtReport(
-      `小时 ${sample.hour} 已下载 ${(bytes / 1_048_576).toFixed(1)}MB，解码失败：${err instanceof Error ? err.message : "pyarrow"}`,
-    );
-    report.probed = probed;
-    report.sampleHour = sample.hour;
-    report.sampleBytes = bytes;
-    return report;
+
+  for (const probe of probed) {
+    const month = probe.hour.slice(0, 7);
+    if (!probe.ok || probe.bytes == null || probe.bytes < 1000) {
+      months.push({
+        month,
+        hour: probe.hour,
+        pairN: 0,
+        makerSame: 0,
+        makerDelay: 0,
+        takerDelay: 0,
+        bytes: probe.bytes ?? 0,
+        skipped: "404 或空文件",
+      });
+      continue;
+    }
+    if (probe.bytes > PMXT_MAX_HOUR_BYTES) {
+      months.push({
+        month,
+        hour: probe.hour,
+        pairN: 0,
+        makerSame: 0,
+        makerDelay: 0,
+        takerDelay: 0,
+        bytes: probe.bytes,
+        skipped: `>${(PMXT_MAX_HOUR_BYTES / 1_048_576).toFixed(0)}MB，本实验室不整段下载`,
+      });
+      continue;
+    }
+
+    const dest = `/tmp/pmxt/${probe.hour.replaceAll(":", "")}.parquet`;
+    let bytes = probe.bytes;
+    try {
+      const existing = await stat(dest).catch(() => null);
+      if (!existing || existing.size < 1000) {
+        bytes = await downloadHour(probe.url, dest);
+      } else {
+        bytes = existing.size;
+      }
+      const { stdout } = await execFileAsync("python3", ["scripts/pmxt_decode.py", dest], {
+        timeout: 180_000,
+        maxBuffer: 32 * 1024 * 1024,
+        cwd: process.cwd(),
+      });
+      const decoded = JSON.parse(stdout) as {
+        rowN: number;
+        tokenN: number;
+        snaps: PmxtSnap[];
+        pairs: PmxtPair[];
+      };
+      const rows = scorePmxtPairs(decoded.pairs ?? [], () => 0.04);
+      const stats = summarizeMaker(rows);
+      months.push({
+        month,
+        hour: probe.hour,
+        pairN: rows.length,
+        makerSame: stats.makerSameMean,
+        makerDelay: stats.makerDelayMean,
+        takerDelay: stats.takerDelayMean,
+        bytes,
+        skipped: null,
+      });
+      rowN += decoded.rowN;
+      tokenN += decoded.tokenN;
+      pairN += rows.length;
+      allRows.push(...rows);
+      if (!sampleHour) {
+        sampleHour = probe.hour;
+        sampleBytes = bytes;
+        snaps = decoded.snaps ?? [];
+      }
+    } catch (err) {
+      months.push({
+        month,
+        hour: probe.hour,
+        pairN: 0,
+        makerSame: 0,
+        makerDelay: 0,
+        takerDelay: 0,
+        bytes,
+        skipped: err instanceof Error ? err.message.slice(0, 80) : "decode failed",
+      });
+    } finally {
+      await rm(dest, { force: true }).catch(() => undefined);
+    }
   }
 
-  const rows = scorePmxtPairs(decoded.pairs ?? [], (token) => feeByToken.get(token) ?? 0.04);
-  const stats = summarizeMaker(rows);
-  const reason = `L2 回测（不成交）。样本 ${sample.hour}，${rows.length} 对。Maker 同秒 ${cents(stats.makerSameMean)}，60 秒后 ${cents(stats.makerDelayMean)}，存活 ${(stats.makerSurvive * 100).toFixed(0)}%。Taker 卖一 ${cents(stats.takerSameMean)} → ${cents(stats.takerDelayMean)}。`;
+  const stats = summarizeMaker(allRows);
+  const loaded = months.filter((m) => !m.skipped);
+  const skipped = months.filter((m) => m.skipped);
+  const reason = loaded.length
+    ? `L2 月历 ${loaded.map((m) => m.hour).join("、")}。${pairN} 对。Maker 60s ${cents(stats.makerDelayMean)}，Taker 60s ${cents(stats.takerDelayMean)}。跳过 ${skipped.length} 小时（>${(PMXT_MAX_HOUR_BYTES / 1_048_576).toFixed(0)}MB 或空）。不成交。1 月无档案。`
+    : "锁死的月历小时全部跳过或失败。";
+
   return {
     protocol: {
       strategy: "pmxt-l2",
@@ -123,25 +158,26 @@ export async function runPmxtIngest(series: BtSeries[]): Promise<PmxtReport> {
       swept: "nothing",
       locked: [
         "L2 买卖一，不用中间价",
-        "taker 官方费用曲线，maker 费 0",
-        "静态延迟 75ms",
-        "60 秒后看边是否还在",
-        "一小时样本，不成交假设",
+        "taker 未知 token 按 4% 曲线，maker 费 0",
+        "每月 1 日 00:00 UTC，档案起点 2026-02-21T16",
+        "单小时 >400MB 或 404 跳过，不改日历去挑小文件",
+        "每市场第一根齐边快照 + 60 秒后，不成交假设",
       ],
     },
     probed,
-    sampleHour: sample.hour,
-    sampleBytes: bytes,
-    rowN: decoded.rowN,
-    tokenN: decoded.tokenN,
-    matchedN: decoded.matchedN,
-    pairN: rows.length,
+    sampleHour,
+    sampleBytes,
+    rowN,
+    tokenN,
+    matchedN: pairN,
+    pairN,
     makerSameMean: stats.makerSameMean,
     makerDelayMean: stats.makerDelayMean,
     takerSameMean: stats.takerSameMean,
     takerDelayMean: stats.takerDelayMean,
     makerSurvive: stats.makerSurvive,
-    snaps: decoded.snaps.slice(0, 80),
+    months,
+    snaps,
     tradable: false,
     reason,
   };

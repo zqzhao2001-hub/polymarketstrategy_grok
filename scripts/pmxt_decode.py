@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Decode one PMXT hour: matched top-of-book + first YES/NO pair per market."""
+"""Decode one PMXT hour: first YES/NO top-of-book pair per market + 60s later."""
 from __future__ import annotations
 
 import json
@@ -27,7 +27,8 @@ def main() -> int:
     table = pq.read_table(path, columns=["update_type", "data", "market_id"])
     last: dict[str, dict] = {}
     sides: dict[str, dict[str, str]] = {}
-    events: dict[str, list] = {}
+    first: dict[str, dict] = {}
+    delay: dict[str, dict] = {}
     tokens: set[str] = set()
     matched = 0
     snaps: list[dict] = []
@@ -57,7 +58,7 @@ def main() -> int:
         row = {"tokenId": token, "marketId": market, "side": side, "t": t, "bid": bid, "ask": ask}
         last[token] = row
         sides.setdefault(market, {})[side] = token
-        if len(snaps) < 80:
+        if len(snaps) < 40:
             snaps.append(row)
         both = sides.get(market, {})
         yes_id = both.get("YES")
@@ -72,34 +73,38 @@ def main() -> int:
             continue
         if abs(y["t"] - n["t"]) > 2:
             continue
-        events.setdefault(market, []).append(
-            {
-                "t": max(y["t"], n["t"]),
-                "yes": y,
-                "no": n,
-            }
-        )
+        ev = {
+            "t": max(y["t"], n["t"]),
+            "yes": y,
+            "no": n,
+        }
+        if market not in first:
+            first[market] = ev
+            continue
+        t0 = first[market]["t"]
+        if ev["t"] >= t0 + 60:
+            prev = delay.get(market)
+            if prev is None or ev["t"] < prev["t"]:
+                delay[market] = ev
 
     pairs = []
-    for market, evs in events.items():
-        evs.sort(key=lambda e: e["t"])
-        first = evs[0]
-        delay = next((e for e in evs if e["t"] >= first["t"] + 60), None)
+    for market, ev0 in first.items():
+        d = delay.get(market)
         pairs.append(
             {
                 "marketId": market,
-                "t": first["t"],
-                "yesToken": first["yes"]["tokenId"],
-                "noToken": first["no"]["tokenId"],
-                "yesBid": first["yes"]["bid"],
-                "yesAsk": first["yes"]["ask"],
-                "noBid": first["no"]["bid"],
-                "noAsk": first["no"]["ask"],
-                "delayT": delay["t"] if delay else None,
-                "delayYesBid": delay["yes"]["bid"] if delay else None,
-                "delayYesAsk": delay["yes"]["ask"] if delay else None,
-                "delayNoBid": delay["no"]["bid"] if delay else None,
-                "delayNoAsk": delay["no"]["ask"] if delay else None,
+                "t": ev0["t"],
+                "yesToken": ev0["yes"]["tokenId"],
+                "noToken": ev0["no"]["tokenId"],
+                "yesBid": ev0["yes"]["bid"],
+                "yesAsk": ev0["yes"]["ask"],
+                "noBid": ev0["no"]["bid"],
+                "noAsk": ev0["no"]["ask"],
+                "delayT": d["t"] if d else None,
+                "delayYesBid": d["yes"]["bid"] if d else None,
+                "delayYesAsk": d["yes"]["ask"] if d else None,
+                "delayNoBid": d["no"]["bid"] if d else None,
+                "delayNoAsk": d["no"]["ask"] if d else None,
             }
         )
 
