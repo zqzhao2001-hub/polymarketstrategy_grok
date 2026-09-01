@@ -1268,13 +1268,24 @@ async function runNow(): Promise<BacktestBoard> {
   }
   const { added, focus } = await harvestResolved();
   const printN = upgraded > 0 ? 0 : await harvestPrints();
+  let noN = 0;
+  for (let pass = 0; pass < 2; pass++) {
+    const n = await harvestNoLegs();
+    noN += n;
+    if (n < 20) break;
+  }
   const series = await loadSeries();
   const report = runFavoriteLongshot(series);
+  const complement = runComplement(series);
   const still = emptyMonths(extractTrades(series));
   const focusNote = focus.length ? `空月优先 ${focus.join("、")}` : "按月铺开";
   const holeNote = still.length ? `仍空 ${still.join("、")}` : "中间无空月";
-  const notes = `升级 1分钟 ${upgraded} 条，新序列 ${added}，成交打印 ${printN}。库存 ${series.length}，1m ${report.minuteN}。${focusNote}。${holeNote}。主带 ${report.protocol.tapeLevel}。`;
+  const notes = `升级 1分钟 ${upgraded} 条，新序列 ${added}，成交打印 ${printN}，NO 腿 ${noN}。库存 ${series.length}，1m ${report.minuteN}。${focusNote}。${holeNote}。主带 ${report.protocol.tapeLevel}。`;
   await persistRun(report, notes);
+  await persistComplement(
+    complement,
+    `随主带采 NO 腿 ${noN}。两边齐 ${complement.pairN}/${series.length}。`,
+  );
   return readBoard();
 }
 
