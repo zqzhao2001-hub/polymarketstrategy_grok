@@ -25,6 +25,7 @@ export const PMXT_V2 = "https://r2v2.pmxt.dev";
 export const PMXT_START = "2026-02-21T16";
 export const PMXT_LATENCY_MS = 75;
 export const PMXT_MAX_HOUR_BYTES = 400 * 1024 * 1024;
+export type PmxtHost = "v1" | "v2";
 /** A priori monthly sample. Not the smallest hour after peeking. */
 export const PMXT_LOCKED_HOURS: Array<{ host: PmxtHost; hour: string }> = [
   { host: "v1", hour: "2026-02-21T16" },
@@ -36,7 +37,23 @@ export const PMXT_LOCKED_HOURS: Array<{ host: PmxtHost; hour: string }> = [
   { host: "v2", hour: "2026-08-01T00" },
 ];
 
-export type PmxtHost = "v1" | "v2";
+export const PMXT_PLAN = {
+  window: "2026-02-21T16 → 档案最后一小时（现在约 08-08）",
+  calendar: "每月 1 日 00:00 UTC；2 月用档案起点 02-21T16",
+  capMb: 400,
+  families: [
+    "Maker 双边：1 − bidY − bidN，费 0",
+    "Taker 拆合：吃两边卖一，未知 token 4%",
+    "长尾 / 天气 nowcast 不改，仍用 1 分钟中间价",
+  ],
+  rules: [
+    "恰好 2 个 token，买一之和 0.50–1.15",
+    "第一根齐边快照 + 60 秒后",
+    ">400MB 或 404 记跳过，不改日子",
+    "不成交、不下单",
+    "至少 3 个有成交月才谈可观察；Taker 已在中间价证伪，L2 只做对照",
+  ],
+} as const;
 
 export type PmxtHourProbe = {
   hour: string;

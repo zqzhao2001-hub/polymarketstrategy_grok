@@ -27,6 +27,7 @@ import { KERNEL_CODE } from "@/lib/quant/kernels";
 import { CATEGORY_LABEL, FAMILY_LABEL } from "@/lib/labels";
 import { getBacktestBoard, runComplementBt, runDataFillBt, runFavoriteLongshotBt, runFocusBt, runNegRiskBt, runNowcastBt, runPmxtBt } from "@/lib/server/backtest";
 import type { PmxtReport } from "@/lib/quant/pmxt";
+import { PMXT_LOCKED_HOURS, PMXT_PLAN } from "@/lib/quant/pmxt";
 import { listQuantBoard } from "@/lib/server/quant";
 import type { ComplementReport } from "@/lib/quant/complement";
 import type { NowcastReport } from "@/lib/quant/weather-bt";
@@ -1138,6 +1139,28 @@ function PmxtPanel({
         </Button>
       </div>
       {err ? <p className="text-sm text-danger">{err}</p> : null}
+
+      <Card>
+        <h3 className="text-sm font-medium">L2 回测计划（锁死）</h3>
+        <p className="mt-2 text-sm leading-relaxed text-muted">
+          {PMXT_PLAN.window}。{PMXT_PLAN.calendar}。单小时上限 {PMXT_PLAN.capMb}MB。有多少测多少。
+        </p>
+        <ol className="mt-3 list-decimal space-y-1 pl-4 text-sm text-muted">
+          {PMXT_LOCKED_HOURS.map((h) => (
+            <li key={h.hour} className="font-mono text-xs">
+              {h.hour} · {h.host}
+            </li>
+          ))}
+        </ol>
+        <ul className="mt-3 list-disc space-y-1 pl-4 text-sm text-muted">
+          {PMXT_PLAN.families.map((x) => (
+            <li key={x}>{x}</li>
+          ))}
+          {PMXT_PLAN.rules.map((x) => (
+            <li key={x}>{x}</li>
+          ))}
+        </ul>
+      </Card>
       {!report ? (
         <Card>
           <p className="text-sm leading-relaxed text-muted">
