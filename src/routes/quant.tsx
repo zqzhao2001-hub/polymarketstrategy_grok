@@ -1130,8 +1130,8 @@ function PmxtPanel({
         <div>
           <h2 className="text-lg font-semibold tracking-tight">Kolberg · PMXT L2 回测</h2>
           <p className="mt-1 max-w-2xl text-sm leading-relaxed text-muted">
-            档案从 2026-02-21 起。L2 压成每分钟买卖一。每月 1 日 00:00 UTC，800MB 以内都下，只跳过 404。
-            Maker 挂买一，Taker 吃卖一。Kalshi/体育/新闻不在这份档案里，跑了也是空。不下单。
+            档案从 2026-02-21 起。L2 用 1 毫秒 tick，不收成 1 分钟。每月 1 日 00:00 UTC，800MB 以内都下，只跳过 404。
+            齐边 |Δt|≤1ms，再看 +75ms 与 +60s。Kalshi/体育/新闻不在这份档案里。不下单。
           </p>
         </div>
         <Button onClick={() => void run()} disabled={busy}>
@@ -1164,16 +1164,16 @@ function PmxtPanel({
       {!report ? (
         <Card>
           <p className="text-sm leading-relaxed text-muted">
-            还没有跑过月历。点按钮按 2–8 月每月 1 日整点下载 L2，压成 1 分钟买卖一。
+            还没有跑过月历。点按钮按 2–8 月每月 1 日整点下载 L2，按 1 毫秒 tick 对齐。
           </p>
         </Card>
       ) : (
         <div className="min-w-0 space-y-4">
           <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
             <Kpi label="配对" value={String(report.pairN ?? 0)} hint={`${report.sampleHour ?? ""}`} />
-            <Kpi label="Maker 同秒" value={cents(report.makerSameMean ?? 0)} hint="买一+买一 vs $1" />
+            <Kpi label="Maker 1ms" value={cents(report.makerSameMean ?? 0)} hint="齐边 ≤1ms 买一+买一" />
             <Kpi label="Maker 60s" value={cents(report.makerDelayMean ?? 0)} hint={`存活 ${((report.makerSurvive ?? 0) * 100).toFixed(0)}%`} />
-            <Kpi label="Taker 60s" value={cents(report.takerDelayMean ?? 0)} hint={`同秒 ${cents(report.takerSameMean ?? 0)}`} />
+            <Kpi label="Taker 60s" value={cents(report.takerDelayMean ?? 0)} hint={`1ms ${cents(report.takerSameMean ?? 0)}`} />
           </div>
           <Card className="border-warn/40">
             <p className="text-sm leading-relaxed text-fg">{report.reason}</p>

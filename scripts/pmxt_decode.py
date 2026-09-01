@@ -20,14 +20,23 @@ def _num(v):
 
 
 def _ts(v) -> int:
+    """Unix time in milliseconds."""
     if v is None:
         return 0
     if hasattr(v, "timestamp"):
-        return int(v.timestamp())
+        return int(v.timestamp() * 1000)
     try:
-        return int(float(v))
+        x = float(v)
     except (TypeError, ValueError):
         return 0
+    if x > 10_000_000_000:
+        return int(x)
+    return int(x * 1000)
+
+
+ALIGN_MS = 1
+LAT_MS = 75
+DELAY_MS = 60_000
 
 
 class Book:
@@ -35,6 +44,7 @@ class Book:
         self.last: dict[str, dict] = {}
         self.tokens_of: dict[str, set[str]] = {}
         self.first: dict[str, dict] = {}
+        self.lat: dict[str, dict] = {}
         self.delay: dict[str, dict] = {}
         self.tokens: set[str] = set()
         self.matched = 0
@@ -45,7 +55,7 @@ class Book:
     def push(self, market: str, token: str, t: int, bid, ask, side: str | None = None):
         if not market or not token:
             return
-        t = t - (t % 60)
+        t = int(t)
         if bid is None or ask is None:
             return
         self.tokens.add(token)
@@ -57,6 +67,7 @@ class Book:
         if len(bag) > 2:
             self.multi.add(market)
             self.first.pop(market, None)
+            self.lat.pop(market, None)
             self.delay.pop(market, None)
             return
         if len(self.snaps) < 40:
@@ -77,11 +88,14 @@ class Book:
             return
         ev = {"t": tnow, "yes": ya, "no": yb}
         if market not in self.first:
-            if ya["t"] != yb["t"]:
+            if abs(ya["t"] - yb["t"]) > ALIGN_MS:
                 return
             self.first[market] = ev
             return
-        if tnow >= self.first[market]["t"] + 60 and market not in self.delay:
+        t0 = self.first[market]["t"]
+        if tnow >= t0 + LAT_MS and market not in self.lat:
+            self.lat[market] = ev
+        if tnow >= t0 + DELAY_MS and market not in self.delay:
             self.delay[market] = ev
 
     def pairs(self) -> list[dict]:
@@ -90,6 +104,7 @@ class Book:
             if market in self.multi:
                 continue
             d = self.delay.get(market)
+            lat = self.lat.get(market)
             out.append(
                 {
                     "marketId": market,
@@ -100,6 +115,11 @@ class Book:
                     "yesAsk": ev0["yes"]["ask"],
                     "noBid": ev0["no"]["bid"],
                     "noAsk": ev0["no"]["ask"],
+                    "latT": lat["t"] if lat else None,
+                    "latYesBid": lat["yes"]["bid"] if lat else None,
+                    "latYesAsk": lat["yes"]["ask"] if lat else None,
+                    "latNoBid": lat["no"]["bid"] if lat else None,
+                    "latNoAsk": lat["no"]["ask"] if lat else None,
                     "delayT": d["t"] if d else None,
                     "delayYesBid": d["yes"]["bid"] if d else None,
                     "delayYesAsk": d["yes"]["ask"] if d else None,
@@ -168,27 +188,31 @@ def decode_v2(path: str, book: Book, want: set[str] | None) -> None:
     import duckdb
 
     con = duckdb.connect(":memory:")
-    rows = con.execute(
+    con.execute("SET memory_limit='1536MB'")
+    res = con.execute(
         """
         SELECT
-          CAST(asset_id AS VARCHAR) AS token,
-          CAST(epoch(date_trunc('minute', CAST(timestamp AS TIMESTAMPTZ))) AS BIGINT) AS minute,
-          CAST(arg_max(best_bid, timestamp) AS DOUBLE) AS bid,
-          CAST(arg_max(best_ask, timestamp) AS DOUBLE) AS ask,
-          arg_max(market, timestamp) AS market
+          CAST(asset_id AS VARCHAR),
+          CAST(market AS VARCHAR),
+          epoch_ms(CAST(timestamp AS TIMESTAMPTZ)),
+          CAST(best_bid AS DOUBLE),
+          CAST(best_ask AS DOUBLE)
         FROM read_parquet(?)
         WHERE best_bid IS NOT NULL AND best_ask IS NOT NULL
-        GROUP BY 1, 2
-        ORDER BY minute
+        ORDER BY 3
         """,
         [path],
-    ).fetchall()
-    for token, minute, bid, ask, mid in rows:
-        if want is not None and token not in want:
-            continue
-        if isinstance(mid, (bytes, bytearray)):
-            mid = mid.decode("utf-8", "ignore")
-        book.push(str(mid or ""), str(token or ""), int(minute or 0), _num(bid), _num(ask))
+    )
+    while True:
+        batch = res.fetchmany(80_000)
+        if not batch:
+            break
+        for token, mkt, t, bid, ask in batch:
+            if want is not None and token not in want:
+                continue
+            if isinstance(mkt, (bytes, bytearray)):
+                mkt = mkt.decode("utf-8", "ignore")
+            book.push(str(mkt or ""), str(token or ""), int(t or 0), _num(bid), _num(ask))
 
 
 def main() -> int:

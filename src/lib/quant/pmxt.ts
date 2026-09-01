@@ -11,11 +11,11 @@ import { complementNet } from "./engine.ts";
  *   taker fee = 4% if token unknown (finance/politics curve)
  *   maker fee = 0
  *   static latency 75ms
- *   L2 last bid/ask each minute, not mid
- *   delay tape = 60s (next 1-minute bar)
+ *   L2 native ticks, 1ms timestamps, not 1-minute bars
+ *   delay tape = 60s on the same tick tape
  *   calendar = 1st of month 00:00 UTC, Feb 2026–Aug 2026
- *   skip only 404/empty; hours up to 800MB are downloaded and sampled to 1 minute
- *   first complete YES+NO minute in the hour, then +60s
+ *   skip only 404/empty; hours up to 800MB are downloaded
+ *   first YES+NO within 1ms, then +75ms and +60s
  *
  * Swept: nothing. Archive starts 2026-02-21, not 2026-01-01.
  * Full every-hour replay is ~TB and is not this lab.
@@ -47,9 +47,8 @@ export const PMXT_PLAN = {
     "长尾 / 天气 nowcast 不改，仍用 1 分钟中间价",
   ],
   rules: [
-    "L2 压成每分钟最后一档买卖一",
-    "恰好 2 个 token，买一之和 0.50–1.15",
-    "第一根齐边分钟 + 下一分钟",
+    "L2 原生 tick，时间戳 1 毫秒",
+    "齐边 |Δt| ≤ 1ms，再看 +75ms 与 +60s",
     "只跳过 404/空文件，800MB 以内整点都下",
     "不成交、不下单",
     "Kalshi / 体育 / 新闻 / 集合预报：L2 档案里没有这些源，跑了也是空",
@@ -87,6 +86,11 @@ export type PmxtPair = {
   delayYesAsk: number | null;
   delayNoBid: number | null;
   delayNoAsk: number | null;
+  latT?: number | null;
+  latYesBid?: number | null;
+  latYesAsk?: number | null;
+  latNoBid?: number | null;
+  latNoAsk?: number | null;
 };
 
 export type PmxtMakerRow = {
@@ -229,11 +233,11 @@ export function emptyPmxtReport(reason: string): PmxtReport {
       latencyMs: PMXT_LATENCY_MS,
       swept: "nothing",
       locked: [
-        "L2 压成每分钟最后一档买卖一",
+        "L2 原生 tick，1 毫秒时间戳",
         "taker 未知 token 按 4% 曲线，maker 费 0",
         "每月 1 日 00:00 UTC，档案起点 2026-02-21T16",
         "只跳过 404/空；800MB 以内整点都下",
-        "每市场第一根齐边分钟 + 下一分钟，不成交",
+        "齐边 |Δt| ≤ 1ms，+75ms 延迟，+60s 存活，不成交",
       ],
     },
     probed: [],

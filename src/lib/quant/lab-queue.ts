@@ -70,7 +70,7 @@ export const LAB_QUEUE: LabRow[] = [
     name: "Maker 双边挂单",
     family: "套利",
     status: "next",
-    tape: "PMXT L2 → 1 分钟买卖一",
+    tape: "PMXT L2 1ms tick",
     note: "月历整点都下，只跳过 404。Maker/Taker 对照。不成交。",
   },
   {
@@ -78,7 +78,7 @@ export const LAB_QUEUE: LabRow[] = [
     name: "NegRisk 转换",
     family: "套利",
     status: "next",
-    tape: "PMXT 1 分钟买一，对得上天气 token 才算",
+    tape: "PMXT 1ms 买一，对得上天气 token 才算",
     note: "会跑。公开小时大多是加密/政治，对不上就记 0 对，不编边。",
   },
   {
