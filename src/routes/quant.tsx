@@ -1110,8 +1110,8 @@ function PmxtPanel({
       const board = await runPmxtBt();
       if (board?.error) setErr(board.error);
       await router.invalidate();
-    } catch {
-      setErr("PMXT 接入失败，请再试一次。");
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "PMXT 接入失败，请再试一次。");
     } finally {
       setBusy(false);
     }
