@@ -38,9 +38,22 @@ export const PMXT_LOCKED_HOURS: Array<{ host: PmxtHost; hour: string }> = [
 ];
 
 export const PMXT_PLAN = {
-  window: "2026-06 全月 30×24 小时（717/720 有档案）",
-  calendar: "6 月每一小时，不是每月抽 1 号。4 月缺一周，不用。",
+  window: "2026-08 整月 31×24 小时",
+  calendar: "8 月每一小时。公开档案只到 08-10T00，之后 404 记跳过。",
   capMb: 800,
+  families: [
+    "Maker 双边：1 − bidY − bidN，费 0",
+    "Taker 拆合：吃两边卖一，未知 token 4%",
+    "长尾 / 天气 nowcast 不改，仍用 1 分钟中间价",
+  ],
+  rules: [
+    "L2 原生 tick，时间戳 1 毫秒",
+    "齐边 |Δt| ≤ 1ms，再看 +75ms 与 +60s",
+    "按小时下载、解码、删文件，可断点续跑",
+    "8-10 之后没有 parquet 就记 404，不改日子去补",
+    "不成交、不下单",
+  ],
+} as const;
   families: [
     "Maker 双边：1 − bidY − bidN，费 0",
     "Taker 拆合：吃两边卖一，未知 token 4%",

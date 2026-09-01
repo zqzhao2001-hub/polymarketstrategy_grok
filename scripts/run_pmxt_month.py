@@ -1,23 +1,22 @@
 #!/usr/bin/env python3
 """Full-month PMXT L2: every hour, 1ms ticks, delete parquet after decode.
 
-June 2026 is the 30-day month with near-complete archive (717/720 hours).
-April is missing a week. One file at a time. Resumable jsonl.
+August 2026 is the requested month. Public archive only has 08-01T00
+through 08-10T00 (217 hours). Remaining hours are recorded as 404.
+One file at a time. Resumable jsonl.
 """
 from __future__ import annotations
 
 import json
-import os
 import subprocess
-import sys
 import urllib.request
 from pathlib import Path
 
-MONTH = "2026-06"
+MONTH = "2026-08"
 HOST = "https://r2v2.pmxt.dev"
-DAYS = 30
-OUT = Path("/workspace/.data/pmxt-june-2026.jsonl")
-PROG = Path("/workspace/.data/pmxt-june-2026.progress.json")
+DAYS = 31
+OUT = Path("/workspace/.data/pmxt-aug-2026.jsonl")
+PROG = Path("/workspace/.data/pmxt-aug-2026.progress.json")
 DEST = Path("/tmp/pmxt/month.parquet")
 UA = {"User-Agent": "OrbitDesk/1.0"}
 
@@ -75,7 +74,7 @@ def write_row(row: dict) -> None:
 def main() -> int:
     done = load_done()
     todo = hours()
-    print(f"june 720 hours, already {len(done)}", flush=True)
+    print(f"aug 744 hours, already {len(done)}", flush=True)
     for hour in todo:
         if hour in done:
             continue
