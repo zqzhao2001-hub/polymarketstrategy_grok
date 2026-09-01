@@ -189,6 +189,7 @@ def decode_v2(path: str, book: Book, want: set[str] | None) -> None:
 
     con = duckdb.connect(":memory:")
     con.execute("SET memory_limit='1536MB'")
+    con.execute("SET temp_directory='/tmp/duckdb'")
     res = con.execute(
         """
         SELECT
@@ -220,7 +221,8 @@ def main() -> int:
         print("{}", file=sys.stderr)
         return 1
     path = sys.argv[1]
-    want = set(sys.argv[2].split(",")) if len(sys.argv) > 2 and sys.argv[2] else None
+    extra = [a for a in sys.argv[2:] if not a.startswith("--")]
+    want = set(extra[0].split(",")) if extra and extra[0] else None
     pf = pq.ParquetFile(path)
     names = set(pf.schema_arrow.names)
     book = Book()
@@ -238,6 +240,34 @@ def main() -> int:
         "snaps": book.snaps,
         "pairs": book.pairs(),
     }
+    if "--summary" in sys.argv:
+        pairs = out["pairs"]
+        def mean(xs):
+            return sum(xs) / len(xs) if xs else None
+        maker0 = [1 - p["yesBid"] - p["noBid"] for p in pairs]
+        maker75 = [1 - p["latYesBid"] - p["latNoBid"] for p in pairs if p.get("latYesBid") is not None]
+        maker60 = [1 - p["delayYesBid"] - p["delayNoBid"] for p in pairs if p.get("delayYesBid") is not None]
+        fee = 0.04
+        def cost(px):
+            return px + fee * px * (1 - px)
+        taker0 = [1 - (cost(p["yesAsk"]) + cost(p["noAsk"])) for p in pairs]
+        taker60 = [
+            1 - (cost(p["delayYesAsk"]) + cost(p["delayNoAsk"]))
+            for p in pairs
+            if p.get("delayYesAsk") is not None
+        ]
+        out = {
+            "rowN": out["rowN"],
+            "tokenN": out["tokenN"],
+            "pairN": len(pairs),
+            "n75": len(maker75),
+            "n60": len(maker60),
+            "maker1ms": mean(maker0),
+            "maker75": mean(maker75),
+            "maker60": mean(maker60),
+            "taker1ms": mean(taker0),
+            "taker60": mean(taker60),
+        }
     sys.stdout.write(json.dumps(out))
     return 0
 
