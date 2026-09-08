@@ -46,7 +46,7 @@ function Home() {
           策略指挥台
         </h1>
         <p className="mt-2 max-w-xl text-sm leading-relaxed text-muted">
-          按月检索 GitHub / X / 论文，去掉 SEO 空壳后再入库。前端展示，不直接实盘。
+          正在跑 8 月 L2 回测。策略入库和模拟盘在下面，不下单。
         </p>
         <p className="mt-4 flex flex-wrap gap-x-4 gap-y-2">
           <Link to="/arb" className="text-sm text-accent hover:opacity-80">

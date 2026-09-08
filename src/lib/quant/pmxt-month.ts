@@ -19,7 +19,7 @@ export type PmxtHourStat = {
   skip: string | null;
 };
 
-export type PmxtCellState = "done" | "skip" | "pending" | "none";
+export type PmxtCellState = "done" | "fail" | "pending" | "none";
 
 export type PmxtMonthCell = {
   hour: string;
@@ -68,19 +68,23 @@ function mean(xs: number[]): number | null {
   return xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null;
 }
 
+function failed(r: PmxtHourStat): boolean {
+  return Boolean(r.skip) || !r.pairN;
+}
+
 export function rollupPmxtMonth(rows: PmxtHourStat[], running: boolean): PmxtMonthProgress {
   const byHour = new Map(rows.map((r) => [r.hour, r]));
   const arch = new Set(archiveHours());
-  const done = rows.filter((r) => !r.skip);
-  const skip = rows.filter((r) => r.skip);
+  const done = rows.filter((r) => !failed(r));
+  const skip = rows.filter((r) => failed(r));
   const cells: PmxtMonthCell[] = [];
   for (let d = 1; d <= PMXT_MONTH_DAYS; d++) {
     for (let h = 0; h < 24; h++) {
       const hour = hourKey(d, h);
       const hit = byHour.get(hour);
       let state: PmxtCellState = "none";
-      if (hit && !hit.skip) state = "done";
-      else if (hit && hit.skip) state = "skip";
+      if (hit && !failed(hit)) state = "done";
+      else if (hit && failed(hit)) state = "fail";
       else if (arch.has(hour)) state = "pending";
       cells.push({
         hour,

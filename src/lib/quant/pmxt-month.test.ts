@@ -26,9 +26,16 @@ describe("pmxt month rollup", () => {
     assert.equal(p.doneHours, 1);
     assert.equal(p.pendingHours, 216);
     assert.equal(p.running, true);
-    const first = p.cells.find((c) => c.hour === "2026-08-01T00");
-    const late = p.cells.find((c) => c.hour === "2026-08-20T12");
-    assert.equal(first?.state, "done");
-    assert.equal(late?.state, "none");
+    assert.equal(p.cells.find((c) => c.hour === "2026-08-01T00")?.state, "done");
+    assert.equal(p.cells.find((c) => c.hour === "2026-08-20T12")?.state, "none");
+  });
+
+  it("marks killed hours as fail", () => {
+    const boom = rollupPmxtMonth(
+      [{ hour: "2026-08-01T01", pairN: 0, bytes: 1, skip: "" }],
+      false,
+    );
+    assert.equal(boom.cells.find((c) => c.hour === "2026-08-01T01")?.state, "fail");
+    assert.equal(boom.skipHours, 1);
   });
 });

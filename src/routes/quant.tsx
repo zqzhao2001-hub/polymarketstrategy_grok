@@ -1132,10 +1132,9 @@ function PmxtPanel({
     <section id="pmxt" className="min-w-0 space-y-4">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <h2 className="text-lg font-semibold tracking-tight">Kolberg · PMXT L2 回测</h2>
+          <h2 className="text-lg font-semibold tracking-tight">旧月历抽样 · 每月 1 日一小时</h2>
           <p className="mt-1 max-w-2xl text-sm leading-relaxed text-muted">
-            档案从 2026-02-21 起。L2 用 1 毫秒 tick，不收成 1 分钟。每月 1 日 00:00 UTC，800MB 以内都下，只跳过 404。
-            齐边 |Δt|≤1ms，再看 +75ms 与 +60s。Kalshi/体育/新闻不在这份档案里。不下单。
+            下面是早期「每月抽 1 号」那套。整月 8 月进度在本页上方。这两种日历不要混着看。
           </p>
         </div>
         <Button onClick={() => void run()} disabled={busy}>
