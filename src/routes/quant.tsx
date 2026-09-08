@@ -1134,7 +1134,7 @@ function PmxtPanel({
         <div>
           <h2 className="text-lg font-semibold tracking-tight">旧月历抽样 · 每月 1 日一小时</h2>
           <p className="mt-1 max-w-2xl text-sm leading-relaxed text-muted">
-            下面是早期「每月抽 1 号」那套。整月 8 月进度在本页上方。这两种日历不要混着看。
+            下面是早期「每月抽 1 号」那套。整月进度在本页上方，新月份会自己多一块。这两种日历不要混着看。
           </p>
         </div>
         <Button onClick={() => void run()} disabled={busy}>

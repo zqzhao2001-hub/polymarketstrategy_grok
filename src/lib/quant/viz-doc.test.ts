@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { normalizeVizDoc, vizFromFamily, vizFromHourLog } from "./viz-doc.ts";
+import { parsePmxtMonth, titleForMonth } from "./viz-sources.ts";
 
 describe("viz docs", () => {
   it("builds a month grid from hour logs without UI code", () => {
@@ -46,5 +47,11 @@ describe("viz docs", () => {
     });
     assert.equal(doc.id, "family-longshot");
     assert.equal(doc.series?.[0].points.length, 1);
+  });
+
+  it("reads month from either iso or named log files", () => {
+    assert.equal(parsePmxtMonth("pmxt-2026-09.jsonl"), "2026-09");
+    assert.equal(parsePmxtMonth("pmxt-aug-2026"), "2026-08");
+    assert.equal(titleForMonth("2026-09"), "9 月整月 L2");
   });
 });

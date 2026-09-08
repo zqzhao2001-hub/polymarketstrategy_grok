@@ -1,32 +1,42 @@
 #!/usr/bin/env python3
-"""Full-month PMXT L2: every hour, 1ms ticks, delete parquet after decode.
+"""Full-month PMXT L2 for any YYYY-MM.
 
-August 2026 is the requested month. Public archive only has 08-01T00
-through 08-10T00 (217 hours). Remaining hours are recorded as 404.
-One file at a time. Resumable jsonl.
+Usage: python3 scripts/run_pmxt_month.py 2026-08
+Writes /workspace/.data/pmxt-YYYY-MM.jsonl and a matching pid file.
+v1 host before 2026-05, v2 after. One parquet at a time.
 """
 from __future__ import annotations
 
+import calendar
 import json
 import subprocess
+import sys
 import urllib.request
 from pathlib import Path
 
-MONTH = "2026-08"
-HOST = "https://r2v2.pmxt.dev"
-DAYS = 31
-OUT = Path("/workspace/.data/pmxt-aug-2026.jsonl")
-PROG = Path("/workspace/.data/pmxt-aug-2026.progress.json")
-DEST = Path("/tmp/pmxt/month.parquet")
 UA = {"User-Agent": "OrbitDesk/1.0"}
+DEST = Path("/tmp/pmxt/month.parquet")
+DATA = Path("/workspace/.data")
+
+
+def month_from_argv() -> str:
+    raw = sys.argv[1] if len(sys.argv) > 1 else "2026-08"
+    if len(raw) != 7 or raw[4] != "-":
+        raise SystemExit("month must be YYYY-MM")
+    return raw
+
+
+MONTH = month_from_argv()
+YEAR, MON = (int(MONTH[:4]), int(MONTH[5:7]))
+DAYS = calendar.monthrange(YEAR, MON)[1]
+HOST = "https://r2.pmxt.dev" if MONTH < "2026-05" else "https://r2v2.pmxt.dev"
+OUT = DATA / f"pmxt-{MONTH}.jsonl"
+PROG = DATA / f"pmxt-{MONTH}.progress.json"
+PID = DATA / f"pmxt-{MONTH}.pid"
 
 
 def hours() -> list[str]:
-    out = []
-    for d in range(1, DAYS + 1):
-        for h in range(24):
-            out.append(f"{MONTH}-{d:02d}T{h:02d}")
-    return out
+    return [f"{MONTH}-{d:02d}T{h:02d}" for d in range(1, DAYS + 1) for h in range(24)]
 
 
 def load_done() -> set[str]:
@@ -65,16 +75,17 @@ def download(hour: str) -> int:
 
 
 def write_row(row: dict) -> None:
-    OUT.parent.mkdir(parents=True, exist_ok=True)
+    DATA.mkdir(parents=True, exist_ok=True)
     with OUT.open("a") as f:
         f.write(json.dumps(row) + "\n")
     PROG.write_text(json.dumps({"last": row["hour"], "skip": row.get("skip")}, indent=2))
 
 
 def main() -> int:
+    DATA.mkdir(parents=True, exist_ok=True)
     done = load_done()
     todo = hours()
-    print(f"aug 744 hours, already {len(done)}", flush=True)
+    print(f"{MONTH} {DAYS * 24} hours, already {len(done)} -> {OUT}", flush=True)
     for hour in todo:
         if hour in done:
             continue

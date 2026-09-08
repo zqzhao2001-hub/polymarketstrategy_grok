@@ -1,7 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { VIZ_SOURCES, type VizSource } from "@/lib/quant/viz-sources";
+import { parsePmxtMonth, sourceForLog, VIZ_SOURCES, type VizSource } from "@/lib/quant/viz-sources";
 import {
   normalizeVizDoc,
   vizFromFamily,
@@ -47,15 +47,14 @@ function loadHints(): VizSource[] {
 function globHourLogs(): VizSource[] {
   const out: VizSource[] = [];
   try {
-    for (const name of readdirSync(DATA)) {
-      if (!/^pmxt-.*\.jsonl$/.test(name)) continue;
-      const id = name.replace(/\.jsonl$/, "");
-      out.push({
-        id,
-        title: id,
-        jsonl: `${DATA}/${name}`,
-        pid: `${DATA}/${id}.pid`,
-      });
+    const names = readdirSync(DATA).filter((name) => /^pmxt-.*\.jsonl$/.test(name));
+    names.sort((a, b) => {
+      const iso = (n: string) => (/pmxt-\d{4}-\d{2}\.jsonl$/.test(n) ? 0 : 1);
+      return iso(a) - iso(b) || a.localeCompare(b);
+    });
+    for (const name of names) {
+      const hint = sourceForLog(`${DATA}/${name}`);
+      out.push(hint);
     }
   } catch {
     /* empty */
@@ -87,10 +86,14 @@ export async function loadVizDocs(): Promise<VizDoc[]> {
   for (const doc of await fromFiles()) byId.set(doc.id, doc);
 
   const hints = [...loadHints(), ...globHourLogs()];
-  const seen = new Set<string>();
+  const seenYm = new Set<string>();
+  const seenPath = new Set<string>();
   for (const hint of hints) {
-    if (seen.has(hint.jsonl) || !existsSync(hint.jsonl)) continue;
-    seen.add(hint.jsonl);
+    if (seenPath.has(hint.jsonl) || !existsSync(hint.jsonl)) continue;
+    seenPath.add(hint.jsonl);
+    const ym = parsePmxtMonth(hint.id) ?? hint.id;
+    if (seenYm.has(ym)) continue;
+    seenYm.add(ym);
     const rows = parseJsonl(hint.jsonl);
     if (!rows.length && byId.has(hint.id)) continue;
     byId.set(

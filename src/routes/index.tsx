@@ -48,7 +48,7 @@ function Home() {
           策略指挥台
         </h1>
         <p className="mt-2 max-w-xl text-sm leading-relaxed text-muted">
-          正在跑 8 月 L2 回测。策略入库和模拟盘在下面，不下单。
+          正在跑整月 L2 回测，不限 8 月。新月份丢小时日志就会出图。不下单。
         </p>
         <p className="mt-4 flex flex-wrap gap-x-4 gap-y-2">
           <Link to="/arb" className="text-sm text-accent hover:opacity-80">

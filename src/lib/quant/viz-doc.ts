@@ -128,7 +128,7 @@ export function vizFromHourLog(
 ): VizDoc {
   const first = rows[0]?.hour ?? "";
   const ym = first.slice(0, 7) || id.replace(/^pmxt-/, "").replace(/(\d{4})-?(\d{2}).*/, "$1-$2");
-  const days = daysInMonth(ym || "2026-08");
+  const days = daysInMonth(ym || "2026-01");
   const byHour = new Map(rows.map((r) => [r.hour, r]));
   const done = rows.filter((r) => !failed(r));
   const lastArchive = opts.archiveLast;

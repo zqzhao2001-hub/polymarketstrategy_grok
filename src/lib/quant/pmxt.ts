@@ -38,8 +38,8 @@ export const PMXT_LOCKED_HOURS: Array<{ host: PmxtHost; hour: string }> = [
 ];
 
 export const PMXT_PLAN = {
-  window: "2026-08 整月 31×24 小时",
-  calendar: "8 月每一小时。公开档案只到 08-10T00，之后 404 记跳过。",
+  window: "按月整月，文件 pmxt-YYYY-MM.jsonl",
+  calendar: "某月每一小时。档案缺的小时记跳过。8 月公开档只到 08-10T00。",
   capMb: 800,
   families: [
     "Maker 双边：1 − bidY − bidN，费 0",
