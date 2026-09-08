@@ -70,8 +70,8 @@ export const LAB_QUEUE: LabRow[] = [
     name: "Maker 双边挂单",
     family: "套利",
     status: "next",
-    tape: "PMXT L2 1ms tick",
-    note: "月历整点都下，只跳过 404。Maker/Taker 对照。不成交。",
+    tape: "PMXT 8 月整月 1ms tick",
+    note: "正在按小时跑。档案只到 08-10T00。不成交。",
   },
   {
     id: "negrisk-convert",

@@ -10,20 +10,22 @@ import {
 } from "recharts";
 import { getDashboard } from "@/lib/server/orbit";
 import { getPaperBook } from "@/lib/server/paper";
+import { getPmxtMonth } from "@/lib/server/pmxt-month";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
+import { PmxtMonthBoard } from "@/components/pmxt-month";
 import { CATEGORY_LABEL, FAMILY_LABEL, STATUS_LABEL, STATUS_TONE } from "@/lib/labels";
 
 export const Route = createFileRoute("/")({
   loader: async () => {
-    const [dash, paper] = await Promise.all([getDashboard(), getPaperBook()]);
-    return { ...dash, paper };
+    const [dash, paper, month] = await Promise.all([getDashboard(), getPaperBook(), getPmxtMonth()]);
+    return { ...dash, paper, month };
   },
   component: Home,
 });
 
 function Home() {
-  const { strategies, events, byCategory, byStatus, byFamily, paper, harvest } =
+  const { strategies, events, byCategory, byStatus, byFamily, paper, harvest, month } =
     Route.useLoaderData();
 
   const queued = strategies.filter((s) => s.status === "queued_backtest").length;
@@ -55,6 +57,8 @@ function Home() {
           </Link>
         </p>
       </header>
+
+      <PmxtMonthBoard progress={month} compact />
 
       <section className="grid grid-cols-2 gap-3 md:grid-cols-4">
         <Kpi label="策略总数" value={strategies.length} />

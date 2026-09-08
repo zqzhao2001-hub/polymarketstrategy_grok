@@ -54,32 +54,6 @@ export const PMXT_PLAN = {
     "不成交、不下单",
   ],
 } as const;
-  families: [
-    "Maker 双边：1 − bidY − bidN，费 0",
-    "Taker 拆合：吃两边卖一，未知 token 4%",
-    "长尾 / 天气 nowcast 不改，仍用 1 分钟中间价",
-  ],
-  rules: [
-    "L2 原生 tick，时间戳 1 毫秒",
-    "齐边 |Δt| ≤ 1ms，再看 +75ms 与 +60s",
-    "按小时下载、解码、删文件，可断点续跑",
-    "6-11 缺 3 小时记跳过，不改日子去补",
-    "不成交、不下单",
-  ],
-} as const;
-  families: [
-    "Maker 双边：1 − bidY − bidN，费 0",
-    "Taker 拆合：吃两边卖一，未知 token 4%",
-    "长尾 / 天气 nowcast 不改，仍用 1 分钟中间价",
-  ],
-  rules: [
-    "L2 原生 tick，时间戳 1 毫秒",
-    "齐边 |Δt| ≤ 1ms，再看 +75ms 与 +60s",
-    "只跳过 404/空文件，800MB 以内整点都下",
-    "不成交、不下单",
-    "Kalshi / 体育 / 新闻 / 集合预报：L2 档案里没有这些源，跑了也是空",
-  ],
-} as const;
 
 export type PmxtHourProbe = {
   hour: string;
