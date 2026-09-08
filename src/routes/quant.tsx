@@ -26,7 +26,7 @@ import { kLabel, type BacktestReport } from "@/lib/quant/backtest";
 import { KERNEL_CODE } from "@/lib/quant/kernels";
 import { CATEGORY_LABEL, FAMILY_LABEL } from "@/lib/labels";
 import { getBacktestBoard, runComplementBt, runDataFillBt, runFavoriteLongshotBt, runFocusBt, runNegRiskBt, runNowcastBt, runPmxtBt } from "@/lib/server/backtest";
-import { getPmxtMonth } from "@/lib/server/pmxt-month";
+import { getVizDocs } from "@/lib/server/viz-store";
 import type { PmxtReport } from "@/lib/quant/pmxt";
 import { PMXT_LOCKED_HOURS, PMXT_PLAN } from "@/lib/quant/pmxt";
 import { listQuantBoard } from "@/lib/server/quant";
@@ -36,12 +36,12 @@ import type { NegRiskReport } from "@/lib/quant/negrisk";
 import type { LadderReport } from "@/lib/quant/ladder-bt";
 import { LAB_QUEUE, type LabStatus } from "@/lib/quant/lab-queue";
 import { BacktestOverview } from "@/components/bt-overview";
-import { PmxtMonthBoard } from "@/components/pmxt-month";
+import { VizShelf } from "@/components/viz-shelf";
 
 export const Route = createFileRoute("/quant")({
   loader: async () => {
-    const [rows, bt, month] = await Promise.all([listQuantBoard(), getBacktestBoard(), getPmxtMonth()]);
-    return { rows, bt, month };
+    const [rows, bt, viz] = await Promise.all([listQuantBoard(), getBacktestBoard(), getVizDocs()]);
+    return { rows, bt, viz };
   },
   component: QuantPage,
 });
@@ -57,7 +57,7 @@ function cents(n: number) {
 }
 
 function QuantPage() {
-  const { rows, bt, month } = Route.useLoaderData();
+  const { rows, bt, viz } = Route.useLoaderData();
   const top = rows[0];
   const radar = DIMS.map((d) => ({
     dim: d.label,
@@ -78,7 +78,7 @@ function QuantPage() {
 
       <BacktestOverview board={bt} mode="hash" />
 
-      <PmxtMonthBoard progress={month} />
+      <VizShelf docs={viz.filter((d) => d.grid || d.progress || d.running)} />
 
       <LabQueue
         longshot={bt.report}
