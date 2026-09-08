@@ -2,6 +2,8 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { listHarvest, listStrategies } from "@/lib/server/orbit";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
+import { VizShelf } from "@/components/viz-shelf";
+import { vizHarvest } from "@/lib/quant/viz-adapters";
 import { CATEGORY_LABEL, FAMILY_LABEL, STATUS_FLOW, STATUS_LABEL, STATUS_TONE } from "@/lib/labels";
 
 export const Route = createFileRoute("/pipeline")({
@@ -29,6 +31,8 @@ function PipelinePage() {
           {harvest.length} 个月 · 扫描 {scanned} · 入库 {kept} · 丢掉 {spam}
         </p>
       </header>
+
+      <VizShelf docs={[vizHarvest(harvest)]} />
 
       <section className="flex gap-3 overflow-x-auto pb-2">
         {harvest.map((h) => (

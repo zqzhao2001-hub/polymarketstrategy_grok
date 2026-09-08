@@ -1,6 +1,8 @@
 import { useEffect } from "react";
 import { Link, useRouter } from "@tanstack/react-router";
 import {
+  Bar,
+  BarChart,
   CartesianGrid,
   Line,
   LineChart,
@@ -69,12 +71,9 @@ export function VizShelf({ docs, compact = false }: { docs: VizDoc[]; compact?: 
   if (compact) {
     return (
       <div className="space-y-3">
-        {docs
-          .filter((d) => d.progress || d.running)
-          .slice(0, 3)
-          .map((d) => (
-            <VizStrip key={d.id} doc={d} />
-          ))}
+        {docs.slice(0, 4).map((d) => (
+          <VizStrip key={d.id} doc={d} />
+        ))}
       </div>
     );
   }
@@ -213,22 +212,34 @@ function VizPanel({ doc }: { doc: VizDoc }) {
           <div className="mt-3 h-56">
             {s.points.length ? (
               <ResponsiveContainer width="100%" height="100%">
-                <LineChart data={s.points}>
-                  <CartesianGrid stroke="var(--color-border)" vertical={false} />
-                  <XAxis dataKey={s.x} tick={{ fill: "var(--color-muted)", fontSize: 11 }} axisLine={false} tickLine={false} />
-                  <YAxis tick={{ fill: "var(--color-muted)", fontSize: 11 }} axisLine={false} tickLine={false} />
-                  <Tooltip contentStyle={TOOLTIP} />
-                  {s.lines.map((ln) => (
-                    <Line
-                      key={ln.key}
-                      type="monotone"
-                      dataKey={ln.key}
-                      stroke={LINE[ln.tone ?? "muted"]}
-                      dot={false}
-                      strokeWidth={2}
-                    />
-                  ))}
-                </LineChart>
+                {s.kind === "bar" ? (
+                  <BarChart data={s.points} barSize={18}>
+                    <CartesianGrid stroke="var(--color-border)" vertical={false} />
+                    <XAxis dataKey={s.x} tick={{ fill: "var(--color-muted)", fontSize: 11 }} axisLine={false} tickLine={false} />
+                    <YAxis tick={{ fill: "var(--color-muted)", fontSize: 11 }} axisLine={false} tickLine={false} allowDecimals={false} />
+                    <Tooltip contentStyle={TOOLTIP} />
+                    {s.lines.map((ln) => (
+                      <Bar key={ln.key} dataKey={ln.key} fill={LINE[ln.tone ?? "muted"]} radius={3} />
+                    ))}
+                  </BarChart>
+                ) : (
+                  <LineChart data={s.points}>
+                    <CartesianGrid stroke="var(--color-border)" vertical={false} />
+                    <XAxis dataKey={s.x} tick={{ fill: "var(--color-muted)", fontSize: 11 }} axisLine={false} tickLine={false} />
+                    <YAxis tick={{ fill: "var(--color-muted)", fontSize: 11 }} axisLine={false} tickLine={false} />
+                    <Tooltip contentStyle={TOOLTIP} />
+                    {s.lines.map((ln) => (
+                      <Line
+                        key={ln.key}
+                        type="monotone"
+                        dataKey={ln.key}
+                        stroke={LINE[ln.tone ?? "muted"]}
+                        dot={false}
+                        strokeWidth={2}
+                      />
+                    ))}
+                  </LineChart>
+                )}
               </ResponsiveContainer>
             ) : (
               <p className="text-sm text-muted">还没有点。</p>

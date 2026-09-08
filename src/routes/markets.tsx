@@ -4,6 +4,8 @@ import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { FAMILY_LABEL } from "@/lib/labels";
 import { MARKETS } from "@/lib/taxonomy";
+import { VizShelf } from "@/components/viz-shelf";
+import { vizMarkets } from "@/lib/quant/viz-adapters";
 
 export const Route = createFileRoute("/markets")({
   loader: () => listStrategies(),
@@ -23,6 +25,18 @@ function MarketsPage() {
           按 Polymarket 浏览栏对齐：政治、体育、天气、加密、金融、文娱、科学、科技、国际。策略类型挂在每个板块下面。
         </p>
       </header>
+
+      <VizShelf
+        docs={[
+          vizMarkets(
+            MARKETS.filter((m) => m.kind === "venue").map((m) => ({
+              key: m.key,
+              label: m.label,
+              n: list.filter((s) => s.category === m.key).length,
+            })),
+          ),
+        ]}
+      />
 
       <section className="space-y-3">
         <h2 className="text-sm font-medium">交易板块</h2>

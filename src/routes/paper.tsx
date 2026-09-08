@@ -14,6 +14,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { VizShelf } from "@/components/viz-shelf";
+import { vizPaper } from "@/lib/quant/viz-adapters";
 
 export const Route = createFileRoute("/paper")({
   loader: async () => {
@@ -174,6 +176,23 @@ function PaperPage() {
           taker 互补已关闭。
         </p>
       </header>
+
+      <VizShelf
+        docs={[
+          vizPaper({
+            cash: usd(book.cashCents),
+            openN: open.length,
+            closedN: closed.length,
+            realized: usd(realized),
+            positions: book.positions.map((p) => ({
+              question: p.question,
+              side: p.side,
+              status: p.status,
+              shares: p.shares,
+            })),
+          }),
+        ]}
+      />
 
       <Card>
         <h2 className="text-sm font-medium">30 日前向纪律</h2>

@@ -1,19 +1,13 @@
 import { createFileRoute, Link, useRouter } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
-import {
-  Line,
-  LineChart,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from "recharts";
+import { CATEGORY_LABEL, STATUS_LABEL, STATUS_TONE } from "@/lib/labels";
+import { VizShelf } from "@/components/viz-shelf";
+import { vizTape } from "@/lib/quant/viz-adapters";
 import { ARB_KIND_LABEL, ARB_PLAYS } from "@/lib/arb/playbook";
 import { getTapeBoard, runTapeHarvest } from "@/lib/server/tape";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { CATEGORY_LABEL, STATUS_LABEL, STATUS_TONE } from "@/lib/labels";
 
 export const Route = createFileRoute("/arb")({
   loader: () => getTapeBoard(),
@@ -47,7 +41,6 @@ function ArbPage() {
   const live = data.scans.filter((s) => s.verdict === "live");
   const theoretical = data.scans.filter((s) => s.verdict === "theoretical");
   const implications = data.scans.filter((s) => s.kind === "implication");
-  const maxCalib = Math.max(1, ...data.calibration.map((b) => b.n));
 
   async function harvest() {
     setBusy(true);
@@ -243,77 +236,20 @@ function ArbPage() {
             </p>
           ) : null}
 
-          {data.coverage.length ? (
-            <div className="flex flex-wrap gap-2">
-              {data.coverage.map((c) => (
-                <Badge key={c.category}>
-                  {CATEGORY_LABEL[c.category] ?? c.category} {c.n}
-                </Badge>
-              ))}
-            </div>
-          ) : null}
-
-          {data.calibration.some((b) => b.n) ? (
-            <Card>
-              <h2 className="text-sm font-medium">YES 价格十分位</h2>
-              <p className="mt-1 text-xs leading-relaxed text-muted">
-                favorite-longshot 对照：低价 YES 是否偏多。这是快照分布，不是已实现收益。仓位回测在评测页。
-              </p>
-              <div className="mt-4 flex h-28 items-end gap-1">
-                {data.calibration.map((b) => (
-                  <div key={b.lo} className="flex min-w-0 flex-1 flex-col items-center gap-1">
-                    <div
-                      className="w-full rounded-sm bg-accent"
-                      style={{ height: `${Math.max(4, (b.n / maxCalib) * 100)}%` }}
-                    />
-                    <span className="font-mono text-[11px] tabular-nums text-subtle">
-                      {Math.round(b.lo * 100)}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </Card>
-          ) : null}
-
-          {data.histories.length ? (
-            <div className="grid gap-4 lg:grid-cols-2">
-              {data.histories.slice(0, 2).map((h) => (
-                <Card key={h.token_id}>
-                  <h2 className="text-sm font-medium">价格历史</h2>
-                  <p className="mt-1 line-clamp-2 text-xs text-subtle">{h.question}</p>
-                  <div className="mt-3 h-48">
-                    <ResponsiveContainer width="100%" height="100%">
-                      <LineChart data={h.points}>
-                        <XAxis dataKey="t" hide />
-                        <YAxis
-                          domain={[0, 1]}
-                          tick={{ fill: "#8b97a6", fontSize: 11 }}
-                          axisLine={false}
-                          tickLine={false}
-                          width={32}
-                        />
-                        <Tooltip
-                          contentStyle={{
-                            background: "#10151c",
-                            border: "1px solid #243040",
-                            borderRadius: 8,
-                            color: "#e8edf2",
-                          }}
-                        />
-                        <Line
-                          type="monotone"
-                          dataKey="p"
-                          stroke="#5eead4"
-                          dot={false}
-                          strokeWidth={2}
-                        />
-                      </LineChart>
-                    </ResponsiveContainer>
-                  </div>
-                </Card>
-              ))}
-            </div>
-          ) : null}
+          <VizShelf
+            docs={[
+              vizTape({
+                plays: ARB_PLAYS.length,
+                live: live.length,
+                markets: data.markets.length,
+                points: data.run?.history_points ?? 0,
+                trades: data.trades.length,
+                calibration: data.calibration,
+                coverage: data.coverage,
+                histories: data.histories,
+              }),
+            ]}
+          />
 
           <div className="overflow-x-auto rounded-xl border border-border">
             <table className="w-full min-w-[640px] text-left text-sm">

@@ -4,6 +4,8 @@ import { SOURCE_LAYERS } from "@/lib/sources/catalog";
 import { WEATHER_CITIES } from "@/lib/weather-cities";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
+import { VizShelf } from "@/components/viz-shelf";
+import { vizSources } from "@/lib/quant/viz-adapters";
 
 export const Route = createFileRoute("/sources")({
   loader: () => getSourceBoard(),
@@ -48,6 +50,22 @@ function SourcesPage() {
           挂/停用 {dead}
         </p>
       </header>
+
+      <VizShelf
+        docs={[
+          vizSources({
+            live,
+            wired,
+            dead,
+            rows: rows.map((r) => ({
+              name: r.name,
+              status: r.status,
+              detail: r.detail,
+              layer: r.layer,
+            })),
+          }),
+        ]}
+      />
 
       <section className="grid grid-cols-2 gap-3 md:grid-cols-4">
         <Card>

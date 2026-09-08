@@ -17,6 +17,7 @@ export type VizSeries = {
   title: string;
   unit?: string;
   x: string;
+  kind?: "line" | "bar";
   lines: Array<{ key: string; tone?: VizTone }>;
   points: Array<Record<string, string | number | null>>;
 };
@@ -49,6 +50,7 @@ export type VizDoc = {
   kicker?: string;
   note?: string;
   family?: string;
+  page?: string;
   running?: boolean;
   updatedAt?: string;
   progress?: { done: number; total: number; label?: string };
@@ -81,6 +83,7 @@ export function normalizeVizDoc(raw: unknown): VizDoc | null {
     kicker: d.kicker,
     note: d.note,
     family: d.family,
+    page: d.page,
     running: Boolean(d.running),
     updatedAt: d.updatedAt,
     progress: d.progress,
