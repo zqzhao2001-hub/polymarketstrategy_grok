@@ -89,7 +89,7 @@ def main() -> int:
             p = subprocess.run(
                 ["python3", "scripts/pmxt_decode.py", str(DEST), "--summary"],
                 capture_output=True,
-                timeout=360,
+                timeout=900,
                 cwd="/workspace",
             )
             if p.returncode != 0:
