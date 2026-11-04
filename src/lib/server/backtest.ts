@@ -20,7 +20,9 @@ import {
 import { runComplement, type ComplementReport } from "@/lib/quant/complement";
 import { runNegRisk, type NegRiskReport } from "@/lib/quant/negrisk";
 import { runLadder, type LadderReport } from "@/lib/quant/ladder-bt";
+import { runOracle, type OracleReport } from "@/lib/quant/weather-oracle-bt";
 import { familiesFromBoard, type FamilyViz } from "@/lib/quant/bt-viz";
+import { vizWeatherReport, vizWxDesk } from "@/lib/quant/weather-viz";
 import { runPmxtIngest } from "@/lib/server/pmxt";
 import type { PmxtReport } from "@/lib/quant/pmxt";
 import {
@@ -31,6 +33,7 @@ import {
   zoneMidnightUnix,
   type NowcastReport,
 } from "@/lib/quant/weather-bt";
+import { parseRainCity } from "@/lib/quant/weather-climate";
 
 const UA = { "User-Agent": "OrbitDesk/1.0 (research)", Accept: "application/json" };
 
@@ -53,6 +56,7 @@ export type BacktestBoard = {
   negrisk: NegRiskReport | null;
   ladder: LadderReport | null;
   pmxt: PmxtReport | null;
+  oracle?: OracleReport | null;
   error?: string;
 };
 
@@ -71,6 +75,7 @@ const g = globalThis as typeof globalThis & {
 };
 
 const OVERVIEW_SNAP = "/workspace/.data/bt-overview.json";
+const VIZ_DIR = "/workspace/.data/viz";
 
 function jsonArr(raw: unknown): string[] {
   if (Array.isArray(raw)) return raw.map((x) => String(x));
@@ -98,7 +103,7 @@ function parseTs(s: unknown): number | null {
 
 function categoryOf(title: string): string {
   const blob = title.toLowerCase();
-  if (/weather|temperature|°c|celsius/.test(blob)) return "weather";
+  if (/weather|temperature|°c|celsius|\brain\b|precip/.test(blob)) return "weather";
   if (/bitcoin|ethereum|crypto|btc|eth|solana|up or down|microstrategy/.test(blob)) return "crypto";
   if (/\bnfl\b|\bnba\b|soccer|mlb|ufc|esports|finals|premier|world cup|nhl|ncaa|fifa/.test(blob)) {
     return "sports";
@@ -519,6 +524,9 @@ async function ensureTapeColumns(): Promise<void> {
   await sql.query("alter table bt_series add column if not exists wx_tz text");
   await sql.query("alter table bt_series add column if not exists wx_obs_json text");
   await sql.query("alter table bt_series add column if not exists wx_persist_f real");
+  await sql.query("alter table bt_series add column if not exists wx_fcst_f real");
+  await sql.query("alter table bt_series add column if not exists wx_pop real");
+  await sql.query("alter table bt_series add column if not exists wx_precip_in real");
 }
 
 async function lookupNoToken(conditionId: string, yesToken: string): Promise<string | null> {
@@ -653,6 +661,9 @@ async function loadSeries(): Promise<BtSeries[]> {
   const wxTz = new Map<string, string>();
   const wxObs = new Map<string, PricePoint[]>();
   const wxPersist = new Map<string, number>();
+  const wxFcst = new Map<string, number>();
+  const wxPop = new Map<string, number>();
+  const wxPrecip = new Map<string, number>();
   try {
     const extra = await sql<{
       token_id: string;
@@ -697,6 +708,29 @@ async function loadSeries(): Promise<BtSeries[]> {
       } catch {
         /* ignore */
       }
+    }
+    try {
+      const fcst = await sql<{
+        token_id: string;
+        wx_fcst_f: number | null;
+        wx_pop: number | null;
+        wx_precip_in: number | null;
+      }>`
+        select token_id, wx_fcst_f, wx_pop, wx_precip_in from bt_series
+      `;
+      for (const r of fcst) {
+        if (r.wx_fcst_f != null && Number.isFinite(Number(r.wx_fcst_f))) {
+          wxFcst.set(r.token_id, Number(r.wx_fcst_f));
+        }
+        if (r.wx_pop != null && Number.isFinite(Number(r.wx_pop))) {
+          wxPop.set(r.token_id, Number(r.wx_pop));
+        }
+        if (r.wx_precip_in != null && Number.isFinite(Number(r.wx_precip_in))) {
+          wxPrecip.set(r.token_id, Number(r.wx_precip_in));
+        }
+      }
+    } catch {
+      /* fcst columns not applied yet */
     }
   } catch {
     try {
@@ -743,6 +777,9 @@ async function loadSeries(): Promise<BtSeries[]> {
       wxTz: wxTz.get(r.token_id),
       wxObs: wxObs.get(r.token_id),
       wxPersistF: wxPersist.get(r.token_id),
+      wxFcstF: wxFcst.get(r.token_id),
+      wxPop: wxPop.get(r.token_id),
+      wxPrecipIn: wxPrecip.get(r.token_id),
     };
   });
 }
@@ -874,6 +911,7 @@ type WxEvent = {
   endDate?: string;
   closedTime?: string;
   startDate?: string;
+  closed?: boolean;
   markets?: GammaMarket[];
 };
 
@@ -883,6 +921,9 @@ async function harvestWeather(): Promise<{
   jobs: number;
   persist: number;
   iem: string;
+  gfs: number;
+  precip: number;
+  rain: number;
 }> {
   await ensureTapeColumns();
   const sql = await getSql();
@@ -891,7 +932,7 @@ async function harvestWeather(): Promise<{
   const today = ymdInZone(Math.floor(Date.now() / 1000), "UTC");
   const iem = new Map<string, PricePoint[]>();
   for (const book of WX_BOOKS) {
-    iem.set(book.station, await loadIem(book.station, "2025-01-01", today));
+    iem.set(book.station, await loadIem(book.station, "2024-06-01", today));
   }
 
   const jobs: Array<{
@@ -1014,12 +1055,17 @@ async function harvestWeather(): Promise<{
     }
   }
   const persist = await stampPersist(iem);
+  const rain = await harvestRain();
+  const extra = await stampGfsAndPrecip();
   return {
     added: inserted,
     byCity,
     jobs: cap.length,
     persist,
     iem: [...iem.entries()].map(([k, v]) => `${k}:${v.length}`).join(" "),
+    gfs: extra.gfs,
+    precip: extra.precip,
+    rain: rain.added,
   };
 }
 
@@ -1048,7 +1094,198 @@ async function stampPersist(iem: Map<string, PricePoint[]>): Promise<number> {
   return filled;
 }
 
-async function harvestPersistFcst(): Promise<{ filled: number; obs: number; iem: string }> {
+type FcstDay = { tmaxF: number; pop: number | null };
+
+async function loadFcstMap(): Promise<Map<string, FcstDay>> {
+  const out = new Map<string, FcstDay>();
+  for (const book of WX_BOOKS) {
+    try {
+      const raw = JSON.parse(await readFile(`/workspace/.data/wx/fcst-${book.city}.json`, "utf8")) as {
+        days?: Array<{ date: string; tmaxF: number; pop: number | null }>;
+      };
+      for (const d of raw.days ?? []) {
+        if (!d.date || !Number.isFinite(d.tmaxF)) continue;
+        out.set(`${book.city}|${d.date}`, { tmaxF: d.tmaxF, pop: d.pop ?? null });
+      }
+    } catch {
+      /* missing city file */
+    }
+  }
+  return out;
+}
+
+async function loadPrecipHours(station: string): Promise<PricePoint[]> {
+  const file = `/workspace/.data/iem/${station}.p01i.csv`;
+  try {
+    const text = await readFile(file, "utf8");
+    const out: PricePoint[] = [];
+    for (const line of text.split("\n")) {
+      const cols = line.split(",");
+      if (cols.length < 3 || cols[0] === "station") continue;
+      const ms = Date.parse(`${cols[1].replace(" ", "T")}Z`);
+      const inch = Number(cols[2]);
+      if (!Number.isFinite(ms) || !Number.isFinite(inch)) continue;
+      out.push({ t: Math.floor(ms / 1000), p: inch });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+async function stampGfsAndPrecip(): Promise<{ gfs: number; precip: number }> {
+  await ensureTapeColumns();
+  const sql = await getSql();
+  const fcst = await loadFcstMap();
+  const precipHours = new Map<string, PricePoint[]>();
+  for (const book of WX_BOOKS) {
+    precipHours.set(book.station, await loadPrecipHours(book.station));
+  }
+  const stationOf = new Map<string, string>(WX_BOOKS.map((b) => [b.city, b.station]));
+  const tzOf = new Map<string, string>(WX_BOOKS.map((b) => [b.city, b.tz]));
+  const series = await loadSeries();
+  let gfs = 0;
+  let precip = 0;
+  for (const s of series) {
+    if (s.category !== "weather" || !s.wxCity || !s.wxDate) continue;
+    const day = fcst.get(`${s.wxCity}|${s.wxDate}`);
+    if (day) {
+      await sql`
+        update bt_series
+        set wx_fcst_f = ${day.tmaxF}, wx_pop = ${day.pop}
+        where token_id = ${s.tokenId}
+      `;
+      gfs += 1;
+    }
+    const station = stationOf.get(s.wxCity);
+    const tz = tzOf.get(s.wxCity) || s.wxTz || "UTC";
+    if (!station) continue;
+    const hours = obsOnDay(precipHours.get(station) ?? [], s.wxDate, tz);
+    if (hours.length < 4) continue;
+    const inches = hours.reduce((a, p) => a + p.p, 0);
+    await sql`update bt_series set wx_precip_in = ${inches} where token_id = ${s.tokenId}`;
+    precip += 1;
+  }
+  return { gfs, precip };
+}
+
+async function harvestRain(): Promise<{ added: number; events: number }> {
+  await ensureTapeColumns();
+  const sql = await getSql();
+  const existing = await loadSeries();
+  const have = new Set(existing.map((r) => r.tokenId));
+  const tzOf = new Map<string, string>(WX_BOOKS.map((b) => [b.city, b.tz]));
+  const jobs: Array<{
+    token: string;
+    conditionId: string;
+    question: string;
+    resolved: 0 | 1;
+    volume: number;
+    created: number;
+    closed: number;
+    city: string;
+    ymd: string;
+    tz: string;
+  }> = [];
+
+  const queries = [
+    "Where will it rain on",
+    "Will it rain in New York",
+    "Will it rain in Chicago",
+    "Will it rain in Dallas",
+    "Will it rain in Miami",
+    "Will it rain in London",
+  ];
+  for (const q of queries) {
+    let raw: unknown = null;
+    try {
+      raw = await fetchJson(
+        `https://gamma-api.polymarket.com/public-search?q=${encodeURIComponent(q)}&limit=20`,
+        15_000,
+      );
+    } catch {
+      continue;
+    }
+    const events = (raw as { events?: WxEvent[] }).events ?? [];
+    for (const ev of events) {
+      if (ev.closed === false) continue;
+      const end = parseTs(ev.endDate) ?? parseTs(ev.closedTime);
+      if (!end) continue;
+      for (const m of ev.markets ?? []) {
+        const question = String(m.question ?? "");
+        const loc = parseRainCity(question);
+        if (!loc) continue;
+        const prices = jsonArr(m.outcomePrices).map(Number).filter((n) => Number.isFinite(n));
+        if (prices.length < 2) continue;
+        const y: 0 | 1 | null = prices[0] >= 0.98 ? 1 : prices[0] <= 0.02 ? 0 : null;
+        if (y == null) continue;
+        const tokens = jsonArr(m.clobTokenIds);
+        if (!tokens[0] || have.has(tokens[0])) continue;
+        const created = parseTs(m.createdAt) ?? parseTs(ev.startDate);
+        const closed = parseTs(m.closedTime) ?? parseTs(m.endDate) ?? end;
+        if (!created || !closed || closed - created < 4 * 3600) continue;
+        const volume = Number(m.volumeNum ?? m.volume ?? 0) || 0;
+        if (volume < 20) continue;
+        const tz = tzOf.get(loc.city) ?? "UTC";
+        jobs.push({
+          token: tokens[0],
+          conditionId: String(m.conditionId ?? ""),
+          question,
+          resolved: y,
+          volume,
+          created,
+          closed,
+          city: loc.city,
+          ymd: ymdInZone(end, tz),
+          tz,
+        });
+      }
+    }
+  }
+
+  const cap = jobs.slice(0, 48);
+  let inserted = 0;
+  const eventKeys = new Set<string>();
+  const chunk = 6;
+  for (let i = 0; i < cap.length; i += chunk) {
+    const slice = cap.slice(i, i + chunk);
+    const parts = await Promise.allSettled(
+      slice.map(async (job) => {
+        const yes = await loadHistory(job.token, job.created, job.closed, 3 * 3600);
+        return { job, yes };
+      }),
+    );
+    for (const p of parts) {
+      if (p.status !== "fulfilled") continue;
+      const { job, yes } = p.value;
+      if (!yes.minute || yes.points.length < 2) continue;
+      const yesJson = JSON.stringify(yes.points);
+      await sql`
+        insert into bt_series (
+          token_id, condition_id, question, category, resolved, volume,
+          created_ts, closed_ts, n_points, points_json, bar_sec,
+          wx_city, wx_event_date, wx_tz, wx_obs_json
+        ) values (
+          ${job.token}, ${job.conditionId}, ${job.question}, ${"weather"}, ${job.resolved},
+          ${job.volume}, ${job.created}, ${job.closed}, ${yes.points.length}, ${yesJson}, 60,
+          ${job.city}, ${job.ymd}, ${job.tz}, ${"[]"}
+        )
+        on conflict (token_id) do nothing
+      `;
+      inserted += 1;
+      eventKeys.add(`${job.city}|${job.ymd}`);
+    }
+  }
+  return { added: inserted, events: eventKeys.size };
+}
+
+async function harvestPersistFcst(): Promise<{
+  filled: number;
+  obs: number;
+  iem: string;
+  gfs: number;
+  precip: number;
+}> {
   await ensureTapeColumns();
   const today = ymdInZone(Math.floor(Date.now() / 1000), "UTC");
   const iem = new Map<string, PricePoint[]>();
@@ -1068,10 +1305,13 @@ async function harvestPersistFcst(): Promise<{ filled: number; obs: number; iem:
     obs += 1;
   }
   const filled = await stampPersist(iem);
+  const extra = await stampGfsAndPrecip();
   return {
     filled,
     obs,
     iem: [...iem.entries()].map(([k, v]) => `${k}:${v.length}`).join(" "),
+    gfs: extra.gfs,
+    precip: extra.precip,
   };
 }
 
@@ -1225,9 +1465,71 @@ function slimBoard(board: BacktestBoard): BacktestBoard {
 async function rememberOverview(board: BacktestBoard): Promise<void> {
   try {
     const rows = familiesFromBoard(board);
-    if (!rows.length) return;
     await mkdir("/workspace/.data", { recursive: true });
-    await writeFile(OVERVIEW_SNAP, JSON.stringify(rows));
+    await mkdir(VIZ_DIR, { recursive: true });
+    if (rows.length) await writeFile(OVERVIEW_SNAP, JSON.stringify(rows));
+    await writeFile(`${VIZ_DIR}/weather-desk.json`, JSON.stringify(vizWxDesk()));
+    if (board.oracle) {
+      await writeFile(
+        `${VIZ_DIR}/weather-oracle.json`,
+        JSON.stringify(
+          vizWeatherReport({
+            id: "weather-oracle",
+            title: "天气预报偏差",
+            kicker: "预言机",
+            note: board.oracle.reason,
+            tradeN: board.oracle.tradeN,
+            sameMean: board.oracle.sameMean,
+            delayMean: board.oracle.delayMean,
+            surviveRate: board.oracle.surviveRate,
+            tradable: board.oracle.tradable,
+            months: board.oracle.months,
+            cities: board.oracle.cities,
+            reliability: board.oracle.reliability,
+          }),
+        ),
+      );
+    }
+    if (board.nowcast) {
+      await writeFile(
+        `${VIZ_DIR}/weather-nowcast.json`,
+        JSON.stringify(
+          vizWeatherReport({
+            id: "weather-nowcast",
+            title: "天气死档",
+            kicker: "METAR",
+            note: board.nowcast.reason,
+            tradeN: board.nowcast.tradeN,
+            sameMean: board.nowcast.sameMean,
+            delayMean: board.nowcast.delayMean,
+            surviveRate: board.nowcast.surviveRate,
+            tradable: board.nowcast.tradable,
+            months: board.nowcast.months,
+            cities: board.nowcast.cities,
+          }),
+        ),
+      );
+    }
+    if (board.ladder) {
+      await writeFile(
+        `${VIZ_DIR}/weather-ladder.json`,
+        JSON.stringify(
+          vizWeatherReport({
+            id: "weather-ladder",
+            title: "天气阶梯",
+            kicker: "昨日最高",
+            note: board.ladder.reason,
+            tradeN: board.ladder.tradeN,
+            sameMean: board.ladder.sameMean,
+            delayMean: board.ladder.delayMean,
+            surviveRate: board.ladder.surviveRate,
+            tradable: board.ladder.tradable,
+            months: board.ladder.months,
+            cities: board.ladder.cities,
+          }),
+        ),
+      );
+    }
   } catch {
     /* ignore */
   }
@@ -1252,13 +1554,14 @@ async function readBoard(fresh = false): Promise<BacktestBoard> {
   const nowcast = series.length ? runNowcast(series) : null;
   const negrisk = series.length ? runNegRisk(series) : null;
   const ladder = series.length ? runLadder(series) : null;
+  const oracle = series.length ? runOracle(series) : null;
   const pmxt = g.__orbitPmxtReport__ ?? null;
   let board: BacktestBoard;
   if (series.length) {
     const report = runFavoriteLongshot(series);
-    board = slimBoard({ run, report, complement, nowcast, negrisk, ladder, pmxt });
+    board = slimBoard({ run, report, complement, nowcast, negrisk, ladder, pmxt, oracle });
   } else if (!run) {
-    board = slimBoard({ run: null, report: null, complement, nowcast, negrisk, ladder, pmxt });
+    board = slimBoard({ run: null, report: null, complement, nowcast, negrisk, ladder, pmxt, oracle });
   } else {
     const raw = await sql<{ report_json: string }>`select report_json from bt_runs where id = ${run.id}`;
     let report: BacktestReport | null = null;
@@ -1267,7 +1570,7 @@ async function readBoard(fresh = false): Promise<BacktestBoard> {
     } catch {
       report = null;
     }
-    board = slimBoard({ run, report, complement, nowcast, negrisk, ladder, pmxt });
+    board = slimBoard({ run, report, complement, nowcast, negrisk, ladder, pmxt, oracle });
   }
   g.__orbitBoardCache__ = { at: Date.now(), board };
   void rememberOverview(board);
@@ -1330,13 +1633,13 @@ async function runFocusNow(): Promise<BacktestBoard> {
 }
 
 async function runNowcastNow(): Promise<BacktestBoard> {
-  const { added, byCity, jobs, persist, iem } = await harvestWeather();
+  const { added, byCity, jobs, persist, iem, gfs, precip, rain } = await harvestWeather();
   const series = await loadSeries();
   const nowcast = runNowcast(series);
   const cityNote = Object.entries(byCity)
     .map(([c, n]) => `${c} ${n}`)
     .join("、");
-  const notes = `天气 ${added} 条（${cityNote || "无新"}）。昨日最高 ${persist}。IEM ${iem} 候选 ${jobs}。库存天气 ${nowcast.seriesN}，信号 ${nowcast.tradeN}。3¢/METAR 不改。`;
+  const notes = `天气 ${added} 条（${cityNote || "无新"}）。昨日最高 ${persist}。GFS ${gfs}。降水 ${precip}。雨盘 ${rain}。IEM ${iem} 候选 ${jobs}。库存天气 ${nowcast.seriesN}，信号 ${nowcast.tradeN}。3¢/METAR 不改。`;
   await persistNowcast(nowcast, notes);
   return readBoard(true);
 }
@@ -1549,7 +1852,7 @@ export const runDataFillBt = createServerFn({ method: "POST" }).handler(async ()
       const persist = await harvestPersistFcst();
       const series = await loadSeries();
       const nowcast = runNowcast(series);
-      const notes = `补观测 ${persist.obs} 条，昨日最高 ${persist.filled}。IEM ${persist.iem}。不用当日观测当预报。`;
+      const notes = `补观测 ${persist.obs} 条，昨日最高 ${persist.filled}。GFS ${persist.gfs}。降水 ${persist.precip}。IEM ${persist.iem}。不用当日观测当预报。`;
       await persistNowcast(nowcast, notes);
       return await readBoard(true);
     } catch (err) {

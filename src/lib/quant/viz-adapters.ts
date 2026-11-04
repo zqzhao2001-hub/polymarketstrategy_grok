@@ -4,6 +4,8 @@ import type { VizDoc } from "./viz-doc.ts";
 export function vizDesk(input: {
   strategyN: number;
   queued: number;
+  tested: number;
+  blocked: number;
   kept: number;
   scanned: number;
   cash: string;
@@ -17,12 +19,12 @@ export function vizDesk(input: {
     title: "指挥台",
     kicker: "Catalog",
     page: "home",
-    note: "策略入库和漏斗。新月份检索会自己进表。",
+    note: "大数字是入库目录（论文/仓库），不是 69 套都能回测的核。已回测=有历史盈亏或 0.5¢ 信号统计。",
     kpis: [
-      { label: "策略", value: String(input.strategyN) },
-      { label: "待回测", value: String(input.queued) },
-      { label: "去壳入库", value: String(input.kept), hint: `${input.scanned} 扫描` },
-      { label: "模拟现金", value: input.cash },
+      { label: "目录", value: String(input.strategyN), hint: "入库条目" },
+      { label: "已回测", value: String(input.tested), tone: "ok", hint: "有数字的核" },
+      { label: "缺数据", value: String(input.blocked), tone: "warn" },
+      { label: "待回测", value: String(input.queued), hint: `${input.kept} 去壳入库` },
     ],
     series: [
       {

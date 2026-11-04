@@ -3,7 +3,7 @@ import type { ComplementReport } from "./complement.ts";
 import type { NowcastReport } from "./weather-bt.ts";
 import type { LadderReport } from "./ladder-bt.ts";
 import type { NegRiskReport } from "./negrisk.ts";
-import type { PmxtReport } from "./pmxt.ts";
+import type { OracleReport } from "./weather-oracle-bt.ts";
 
 export type VizVerdict = "falsified" | "watch" | "thin";
 
@@ -30,6 +30,7 @@ export type BacktestBoardLite = {
   ladder?: LadderReport | null;
   negrisk?: NegRiskReport | null;
   pmxt?: PmxtReport | null;
+  oracle?: OracleReport | null;
 };
 
 export function familiesFromBoard(bt: BacktestBoardLite): FamilyViz[] {
@@ -106,6 +107,24 @@ export function familiesFromBoard(bt: BacktestBoardLite): FamilyViz[] {
       verdict: ld.months.filter((m) => m.n > 0).length < 3 ? "thin" : ld.delayMean > 0 ? "watch" : "falsified",
       note: ld.reason.slice(0, 72),
       months: ld.months.map((m) => ({ month: m.month, delay: m.delayMean, same: m.sameMean, n: m.n })),
+    });
+  }
+  const or = bt.oracle;
+  if (or) {
+    out.push({
+      id: "oracle",
+      name: "天气预报偏差",
+      family: "天气",
+      href: "oracle",
+      n: or.tradeN,
+      nLabel: "笔",
+      same: or.sameMean,
+      delay: or.delayMean,
+      survive: or.surviveRate,
+      delayLabel: "60 秒后",
+      verdict: or.tradable ? "watch" : or.tradeN >= 12 && or.delayMean > 0 ? "watch" : "thin",
+      note: or.reason.slice(0, 72),
+      months: or.months.map((m) => ({ month: m.month, delay: m.delayMean, same: m.sameMean, n: m.n })),
     });
   }
   const nr = bt.negrisk;

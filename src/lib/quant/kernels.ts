@@ -16,6 +16,7 @@ import {
   takerCostPerShare,
   takerFee,
 } from "@/lib/quant/engine";
+import { gaussianBucketProb, parseClimateBucket, precipBucketProb, conservativeQ, WX_DEFAULT_RMSE_F } from "./weather-climate.ts";
 
 export type KernelSignal = {
   action: "buy_yes" | "buy_no" | "buy_set" | "skip";
@@ -107,6 +108,81 @@ export function ensembleForecastKernel(input: {
     reason: `集合 q=${q.toFixed(3)} vs 市场 ${input.yes.toFixed(3)}`,
     edge,
     sizeHint: 100 * halfKellyAfterFee(q, input.yes, r),
+  };
+}
+
+/**
+ * Forecast distribution vs quote. Persistence / GFS mean is μ; RMSE is σ.
+ * Only the oracle-favored side. Size 1 in the backtest; live hint is half-Kelly.
+ * optional otherForecast: second oracle; disagree → skip, q = conservative side.
+ * Rain: pass wetProb (climatology) and optional pop (0–1).
+ */
+export function oracleMispriceKernel(input: {
+  forecast: number;
+  rmse?: number;
+  otherForecast?: number;
+  otherRmse?: number;
+  wetProb?: number;
+  pop?: number;
+  question: string;
+  yes: number;
+  hasNo: boolean;
+  minEdge: number;
+}): KernelSignal {
+  const r = feeRateOf("weather");
+  const bucket = parseClimateBucket(input.question);
+  if (!bucket) return { action: "skip", reason: "不是温度/降雨档", edge: 0, sizeHint: 0 };
+
+  let q: number;
+  if (bucket.axis === "precip") {
+    const qWet = input.wetProb != null ? precipBucketProb(input.wetProb, bucket) : Number.NaN;
+    if (!Number.isFinite(qWet)) {
+      return { action: "skip", reason: "降雨盘无湿日频率，或不做英寸总量", edge: 0, sizeHint: 0 };
+    }
+    const qPop = input.pop != null ? precipBucketProb(input.pop, bucket) : Number.NaN;
+    const cons = Number.isFinite(qPop) ? conservativeQ(qWet, qPop) : qWet;
+    if (cons == null) return { action: "skip", reason: "降雨两台分歧，不做", edge: 0, sizeHint: 0 };
+    q = cons;
+  } else {
+    const qA = gaussianBucketProb(input.forecast, input.rmse ?? WX_DEFAULT_RMSE_F, bucket);
+    const qB =
+      input.otherForecast != null
+        ? gaussianBucketProb(input.otherForecast, input.otherRmse ?? input.rmse ?? WX_DEFAULT_RMSE_F, bucket)
+        : Number.NaN;
+    if (Number.isFinite(qB)) {
+      const cons = conservativeQ(qA, qB);
+      if (cons == null) return { action: "skip", reason: "双机分歧，不做", edge: 0, sizeHint: 0 };
+      q = cons;
+    } else {
+      q = qA;
+    }
+  }
+  if (!Number.isFinite(q) || q <= 0.02 || q >= 0.98) {
+    return { action: "skip", reason: "高斯尾部不可信", edge: 0, sizeHint: 0 };
+  }
+  const yesEdge = netEdgeBuyYes(q, input.yes, r);
+  const noEdge = netEdgeBuyNo(q, input.yes, r);
+  if (q >= 0.5 && yesEdge >= input.minEdge) {
+    return {
+      action: "buy_yes",
+      reason: `预言机 q=${q.toFixed(2)} > 盘口 ${input.yes.toFixed(2)}（μ=${input.forecast.toFixed(0)}）`,
+      edge: yesEdge,
+      sizeHint: 100 * halfKellyAfterFee(q, input.yes, r),
+    };
+  }
+  if (q <= 0.5 && input.hasNo && noEdge >= input.minEdge) {
+    return {
+      action: "buy_no",
+      reason: `预言机 q=${q.toFixed(2)}，盘口高估 YES ${input.yes.toFixed(2)}`,
+      edge: noEdge,
+      sizeHint: 100 * halfKellyAfterFee(1 - q, 1 - input.yes, r),
+    };
+  }
+  return {
+    action: "skip",
+    reason: "预报偏差费后不足 3¢，或不是占优侧",
+    edge: q >= 0.5 ? yesEdge : noEdge,
+    sizeHint: 0,
   };
 }
 
@@ -399,6 +475,12 @@ export const KERNEL_CODE: Record<string, string> = {
   forecast: `function ensembleForecastKernel(members, bucket, yes) {
   const q = count(members in bucket) / n;
   return netEdgeBuyYes(q, yes, fee) > minEdge ? buyYes : skip;
+}`,
+  oracle: `function oracleMispriceKernel(forecast, other, bucket, yes) {
+  const q = twoOracles ? conservativeQ(qA, qB) : gaussianP(bucket | N(forecast, rmse));
+  if (q == null) return skip; // 分歧
+  if (q >= 0.5) return netYes >= 0.03 ? buyYes : skip;
+  return netNo >= 0.03 ? buyNo : skip;
 }`,
   tail: `function tailKernel(yes, modelQ) {
   if (!inBand(yes)) return skip;

@@ -1,9 +1,12 @@
 import { feeRateOf, netEdgeBuyNo } from "@/lib/quant/engine";
 import {
   nowcastLockKernel,
+  oracleMispriceKernel,
   weatherLadderKernel,
   type KernelSignal,
 } from "@/lib/quant/kernels";
+import { cToWholeF } from "@/lib/quant/weather-bt";
+import { parseClimateBucket, WX_DEFAULT_RMSE_F } from "@/lib/quant/weather-climate";
 
 export type ParsedBucket = {
   marketId: string;
@@ -13,11 +16,12 @@ export type ParsedBucket = {
   lo: number;
   hi: number;
   center: number;
-  kind: "exact" | "or_below" | "or_above";
+  kind: "exact" | "or_below" | "or_above" | "between" | "rain_yes";
+  axis: "temp" | "precip";
 };
 
 export type Advice = {
-  kind: "nowcast" | "ladder" | "dead_bucket" | "complement_warn";
+  kind: "nowcast" | "ladder" | "dead_bucket" | "complement_warn" | "oracle";
   action: KernelSignal["action"];
   reason: string;
   edge: number;
@@ -31,22 +35,10 @@ export function parseTempBucket(question: string): {
   center: number;
   kind: "exact" | "or_below" | "or_above";
 } | null {
-  const higher = question.match(/(\d+)\s*°\s*C or higher/i);
-  if (higher) {
-    const t = Number(higher[1]);
-    return { lo: t, hi: t + 15, center: t, kind: "or_above" };
-  }
-  const below = question.match(/(\d+)\s*°\s*C or below/i);
-  if (below) {
-    const t = Number(below[1]);
-    return { lo: t - 15, hi: t, center: t, kind: "or_below" };
-  }
-  const exact = question.match(/be (\d+)\s*°\s*C/i);
-  if (exact) {
-    const t = Number(exact[1]);
-    return { lo: t, hi: t, center: t, kind: "exact" };
-  }
-  return null;
+  const t = parseClimateBucket(question);
+  if (!t || t.axis !== "temp") return null;
+  if (t.kind === "between" || t.kind === "rain_yes") return null;
+  return { lo: t.lo, hi: t.hi, center: (t.lo + t.hi) / 2, kind: t.kind };
 }
 
 export function hoursUntil(endDate: string): number {
@@ -55,20 +47,41 @@ export function hoursUntil(endDate: string): number {
   return Math.max(0, (t - Date.now()) / 3_600_000);
 }
 
+/** METAR / Open-Meteo are °C. Polymarket NYC/CHI buckets are whole °F. */
+export function toWholeF(celsius: number | null): number | null {
+  if (celsius == null || !Number.isFinite(celsius)) return null;
+  return cToWholeF(celsius);
+}
+
 export function adviseWeather(input: {
   buckets: Array<{ marketId: string; question: string; yes: number; liquidity: number }>;
   forecastHigh: number | null;
   currentTemp: number | null;
   hoursLeft: number;
   yesSum: number;
+  /** Pass true if live scan has a NO quote. Default true. */
+  hasNo?: boolean;
+  /** Yesterday station max °C, if known. Enables consensus with the live forecast. */
+  persistHigh?: number | null;
+  wetProb?: number | null;
 }): { parsed: ParsedBucket[]; advice: Advice[] } {
   const parsed: ParsedBucket[] = [];
   for (const b of input.buckets) {
-    const t = parseTempBucket(b.question);
+    const t = parseClimateBucket(b.question);
     if (!t) continue;
-    parsed.push({ ...b, ...t });
+    parsed.push({
+      ...b,
+      lo: t.lo,
+      hi: t.hi,
+      center: (t.lo + t.hi) / 2,
+      kind: t.kind,
+      axis: t.axis,
+    });
   }
   const advice: Advice[] = [];
+  const observedF = toWholeF(input.currentTemp);
+  const forecastF = toWholeF(input.forecastHigh);
+  const persistF = toWholeF(input.persistHigh ?? null);
 
   if (input.yesSum > 0 && input.yesSum < 0.97) {
     advice.push({
@@ -81,24 +94,25 @@ export function adviseWeather(input: {
     });
   }
 
-  if (input.currentTemp != null) {
+  if (observedF != null) {
     for (const b of parsed) {
-      if (b.hi < input.currentTemp - 0.15) {
+      if (b.axis !== "temp") continue;
+      if (b.hi < observedF - 0.15) {
         const noEdge = netEdgeBuyNo(0.01, b.yes, feeRateOf("weather"));
         if (b.yes > 0.04 && noEdge > 0.03) {
           advice.push({
             kind: "dead_bucket",
             action: "buy_no",
-            reason: `观测 ${input.currentTemp.toFixed(1)}° 已超过 ${b.hi}°，该档 YES 应近 0`,
+            reason: `观测 ${observedF}°F 已超过 ${b.hi}°F，该档 YES 应近 0`,
             edge: noEdge,
             sizeHint: Math.max(5, Math.min(40, Math.floor(b.liquidity * 0.02))),
             marketIds: [b.marketId],
           });
         }
       }
-      if (b.kind === "or_above" && input.currentTemp >= b.lo) {
+      if (b.kind === "or_above" && observedF >= b.lo) {
         const sig = nowcastLockKernel({
-          observedHigh: input.currentTemp,
+          observedHigh: observedF,
           threshold: b.lo,
           yes: b.yes,
           hoursLeft: input.hoursLeft,
@@ -117,18 +131,23 @@ export function adviseWeather(input: {
     }
   }
 
-  if (input.forecastHigh != null && parsed.length) {
+  const lockedIds = new Set(
+    advice.filter((a) => a.kind === "nowcast" || a.kind === "dead_bucket").flatMap((a) => a.marketIds),
+  );
+
+  if (forecastF != null && parsed.some((b) => b.axis === "temp")) {
+    const temp = parsed.filter((b) => b.axis === "temp");
     const sig = weatherLadderKernel({
-      buckets: parsed.map((b) => ({
+      buckets: temp.map((b) => ({
         id: b.marketId,
         temp: b.center,
         yes: b.yes,
         liq: b.liquidity,
       })),
-      forecastHigh: input.forecastHigh,
-      rmse: 1.5,
+      forecastHigh: forecastF,
+      rmse: WX_DEFAULT_RMSE_F,
       maxCost: 0.85,
-      band: 2,
+      band: 4,
     });
     if (sig.action === "buy_set" && sig.legs?.length) {
       advice.push({
@@ -139,6 +158,29 @@ export function adviseWeather(input: {
         sizeHint: Math.max(5, Math.floor(sig.sizeHint)),
         marketIds: sig.legs.map((l) => l.id),
       });
+    }
+    for (const b of temp) {
+      if (lockedIds.has(b.marketId)) continue;
+      const mis = oracleMispriceKernel({
+        forecast: forecastF,
+        otherForecast: persistF ?? undefined,
+        rmse: WX_DEFAULT_RMSE_F,
+        question: b.question,
+        yes: b.yes,
+        hasNo: input.hasNo !== false,
+        minEdge: 0.03,
+        wetProb: input.wetProb ?? undefined,
+      });
+      if (mis.action !== "skip") {
+        advice.push({
+          kind: "oracle",
+          action: mis.action,
+          reason: mis.reason,
+          edge: mis.edge,
+          sizeHint: Math.max(5, Math.floor(mis.sizeHint)),
+          marketIds: [b.marketId],
+        });
+      }
     }
   }
 
@@ -155,6 +197,7 @@ export function labelBucket(
   if (hit?.kind === "nowcast") return "锁仓";
   if (hit?.kind === "dead_bucket") return "已死档";
   if (hit?.kind === "ladder") return "阶梯集合";
+  if (hit?.kind === "oracle") return "预报偏差";
   if (yes >= 0.85) return "观察";
   return "无内核边";
 }

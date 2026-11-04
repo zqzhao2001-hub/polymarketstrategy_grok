@@ -4,6 +4,7 @@ import { getPaperBook } from "@/lib/server/paper";
 import { getVizDocs } from "@/lib/server/viz-store";
 import { VizShelf } from "@/components/viz-shelf";
 import { Badge } from "@/components/ui/badge";
+import { LAB_QUEUE } from "@/lib/quant/lab-queue";
 import { vizDesk, vizFamilies } from "@/lib/quant/viz-adapters";
 import { CATEGORY_LABEL, FAMILY_LABEL, STATUS_LABEL, STATUS_TONE } from "@/lib/labels";
 
@@ -20,13 +21,23 @@ function Home() {
     Route.useLoaderData();
 
   const queued = strategies.filter((s) => s.status === "queued_backtest").length;
+  const tested = LAB_QUEUE.filter((r) => r.status === "tested").length;
+  const blocked = LAB_QUEUE.filter((r) => r.status === "blocked").length;
   const keptTotal = (harvest ?? []).reduce((n, h) => n + h.kept, 0);
   const scannedTotal = (harvest ?? []).reduce((n, h) => n + h.scanned, 0);
   const live = viz.filter((d) => d.progress || d.running);
+  const weather = viz
+    .filter((d) => d.family === "天气")
+    .sort((a, b) => {
+      const order = ["weather-desk", "weather-oracle", "iem-metar", "weather-nowcast", "weather-ladder"];
+      return order.indexOf(a.id) - order.indexOf(b.id);
+    });
   const desk = [
     vizDesk({
       strategyN: strategies.length,
       queued,
+      tested,
+      blocked,
       kept: keptTotal,
       scanned: scannedTotal,
       cash: `$${(paper.cashCents / 100).toFixed(0)}`,
@@ -48,7 +59,7 @@ function Home() {
           策略指挥台
         </h1>
         <p className="mt-2 max-w-xl text-sm leading-relaxed text-muted">
-          正在跑整月 L2 回测，不限 8 月。新月份丢小时日志就会出图。不下单。
+          69 是入库目录（GitHub/论文），不是 69 套都能跑的回测核。已回测的在回测页；缺 Kalshi/赔率/新闻的标未测。不下单。
         </p>
         <p className="mt-4 flex flex-wrap gap-x-4 gap-y-2">
           <Link to="/arb" className="text-sm text-accent hover:opacity-80">
@@ -59,6 +70,8 @@ function Home() {
           </Link>
         </p>
       </header>
+
+      <VizShelf docs={weather.filter((d) => d.id === "weather-desk" || d.id === "weather-oracle" || d.id === "iem-metar")} />
 
       <VizShelf docs={[...live, ...desk]} compact />
 

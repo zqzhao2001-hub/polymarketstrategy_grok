@@ -49,6 +49,12 @@ export type BtSeries = {
   wxTz?: string;
   wxObs?: PricePoint[];
   wxPersistF?: number;
+  /** Open-Meteo historical-forecast daily max °F, known before local 08:00. */
+  wxFcstF?: number;
+  /** Daily PoP 0–1 from the same forecast run. */
+  wxPop?: number;
+  /** IEM local-day precip inches (p01i sum). Settlement proxy, not used at t0. */
+  wxPrecipIn?: number;
 };
 
 export type BtTrade = {

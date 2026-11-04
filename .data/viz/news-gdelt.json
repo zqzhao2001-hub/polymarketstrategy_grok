@@ -1,0 +1,157 @@
+{
+  "id": "news-gdelt",
+  "title": "新闻时钟 15 分钟",
+  "kicker": "GDELT × Polymarket",
+  "family": "新闻",
+  "note": "GDELT 15 分钟事件表（国家/人物），不是推文。方向用冲击后跟随/消退，不读事后标题。填 桶结束+60s 中间价，再看 60 分钟 CLV。门 0.5¢。不成交。",
+  "kpis": [
+    {
+      "label": "盘",
+      "value": "16"
+    },
+    {
+      "label": "过门",
+      "value": "4",
+      "hint": "跳过 80"
+    },
+    {
+      "label": "跟随 60m",
+      "value": "-0.9¢",
+      "tone": "danger"
+    },
+    {
+      "label": "消退 60m",
+      "value": "-0.5¢",
+      "tone": "danger"
+    }
+  ],
+  "series": [
+    {
+      "title": "各盘 15 分钟提及峰值",
+      "kind": "bar",
+      "x": "盘",
+      "lines": [
+        {
+          "key": "峰值",
+          "tone": "muted"
+        }
+      ],
+      "points": [
+        {
+          "盘": "US x Iran Effectiv",
+          "峰值": 215
+        },
+        {
+          "盘": "Will the U.S. inva",
+          "峰值": 214
+        },
+        {
+          "盘": "Israel x Iran ceas",
+          "峰值": 278
+        },
+        {
+          "盘": "Will Reza Pahlavi ",
+          "峰值": 214
+        },
+        {
+          "盘": "Iran charges Hormu",
+          "峰值": 214
+        },
+        {
+          "盘": "What will Trump sa",
+          "峰值": 190
+        },
+        {
+          "盘": "Trump out as Presi",
+          "峰值": 190
+        },
+        {
+          "盘": "Trump out as Presi",
+          "峰值": 190
+        },
+        {
+          "盘": "What will Trump sa",
+          "峰值": 190
+        },
+        {
+          "盘": "Donald Trump # Tru",
+          "峰值": 190
+        },
+        {
+          "盘": "US x China tariff ",
+          "峰值": 206
+        },
+        {
+          "盘": "US x China tariff ",
+          "峰值": 206
+        },
+        {
+          "盘": "US x China tariff ",
+          "峰值": 206
+        },
+        {
+          "盘": "US x China tariff ",
+          "峰值": 206
+        },
+        {
+          "盘": "US x China tariff ",
+          "峰值": 206
+        },
+        {
+          "盘": "Russia x Ukraine c",
+          "峰值": 272
+        }
+      ]
+    }
+  ],
+  "table": {
+    "title": "口径",
+    "columns": [
+      {
+        "key": "项",
+        "label": "项"
+      },
+      {
+        "key": "值",
+        "label": "值"
+      },
+      {
+        "key": "结论",
+        "label": "结论",
+        "toneFrom": true
+      }
+    ],
+    "rows": [
+      {
+        "项": "时钟",
+        "值": "36h / 145 桶",
+        "结论": "GDELT export，不是 DOC"
+      },
+      {
+        "项": "跟随 CLV",
+        "值": "-0.9¢",
+        "结论": "4 笔 60 分钟"
+      },
+      {
+        "项": "消退 CLV",
+        "值": "-0.5¢",
+        "结论": "同一批冲击的另一边"
+      },
+      {
+        "项": "跟随结算",
+        "值": "—",
+        "结论": "只统计已开奖"
+      },
+      {
+        "项": "消退结算",
+        "值": "—",
+        "结论": "只统计已开奖"
+      },
+      {
+        "项": "跳过",
+        "值": "80",
+        "结论": "{\"nomove\": 68, \"nohist\": 10, \"nomid\": 2}"
+      }
+    ]
+  }
+}

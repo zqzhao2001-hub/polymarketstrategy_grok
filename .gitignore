@@ -4,7 +4,11 @@ node_modules/
 .nitro/
 dist/
 screenshots/
-.data/
+.data/*
+!.data/viz/
+!.data/wx/
+!.data/iem/
+!.data/bt-overview.json
 .grok/
 *.log
 .env

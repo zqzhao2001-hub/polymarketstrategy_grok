@@ -58,7 +58,7 @@ export const MARKETS: Array<{
     label: "天气",
     poly: "Weather · 城市温度档",
     kind: "venue",
-    body: "结算客观、日频复利。集合预报对档、METAR 锁仓、相邻档阶梯、远尾埋伏。必须对齐结算气象站。",
+    body: "结算客观、日频。观测锁仓、昨日最高对盘口、阶梯集合。降雨解析已接，盘还没入库。集合预报要成员工，METAR 不能当 q。必须对齐结算气象站。",
     fits: ["forecast", "nowcast", "ladder", "tail"],
   },
   {

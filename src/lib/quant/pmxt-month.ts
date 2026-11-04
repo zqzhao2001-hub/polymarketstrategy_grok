@@ -15,6 +15,10 @@ export type PmxtHourStat = {
   maker60?: number | null;
   taker1ms?: number | null;
   taker60?: number | null;
+  merge1ms?: number | null;
+  merge75?: number | null;
+  merge60?: number | null;
+  multiN?: number | null;
   bytes: number;
   skip: string | null;
 };

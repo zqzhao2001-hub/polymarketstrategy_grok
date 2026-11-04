@@ -43,8 +43,9 @@ export const PMXT_PLAN = {
   capMb: 800,
   families: [
     "Maker 双边：1 − bidY − bidN，费 0",
-    "Taker 拆合：吃两边卖一，未知 token 4%",
-    "长尾 / 天气 nowcast 不改，仍用 1 分钟中间价",
+    "Taker 拆（mint）：吃两边卖一，未知 token 4%",
+    "Taker 合（merge）：卖进两边买一，同样 4% 费",
+    "NegRisk / 蕴含 / 天气 / 长尾：L2 的 market 只有 YES+NO 两 token，拼不出事件，仍用 1 分钟结果",
   ],
   rules: [
     "L2 原生 tick，时间戳 1 毫秒",

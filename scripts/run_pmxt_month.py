@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import calendar
 import json
+import os
 import subprocess
 import sys
 import urllib.request
@@ -33,6 +34,10 @@ HOST = "https://r2.pmxt.dev" if MONTH < "2026-05" else "https://r2v2.pmxt.dev"
 OUT = DATA / f"pmxt-{MONTH}.jsonl"
 PROG = DATA / f"pmxt-{MONTH}.progress.json"
 PID = DATA / f"pmxt-{MONTH}.pid"
+# Website still reads the August alias.
+ALIAS = DATA / "pmxt-aug-2026.jsonl" if MONTH == "2026-08" else None
+ALIAS_PID = DATA / "pmxt-aug-2026.pid" if MONTH == "2026-08" else None
+ALIAS_PROG = DATA / "pmxt-aug-2026.progress.json" if MONTH == "2026-08" else None
 
 
 def hours() -> list[str]:
@@ -41,12 +46,18 @@ def hours() -> list[str]:
 
 def load_done() -> set[str]:
     done = set()
-    if OUT.exists():
-        for line in OUT.read_text().splitlines():
+    paths = [OUT]
+    if ALIAS:
+        paths.append(ALIAS)
+    for path in paths:
+        if not path.exists():
+            continue
+        for line in path.read_text().splitlines():
             if not line.strip():
                 continue
             row = json.loads(line)
-            done.add(row["hour"])
+            if row.get("pairN") and not row.get("skip"):
+                done.add(row["hour"])
     return done
 
 
@@ -76,13 +87,23 @@ def download(hour: str) -> int:
 
 def write_row(row: dict) -> None:
     DATA.mkdir(parents=True, exist_ok=True)
+    line = json.dumps(row) + "\n"
     with OUT.open("a") as f:
-        f.write(json.dumps(row) + "\n")
-    PROG.write_text(json.dumps({"last": row["hour"], "skip": row.get("skip")}, indent=2))
+        f.write(line)
+    if ALIAS:
+        with ALIAS.open("a") as f:
+            f.write(line)
+    blob = json.dumps({"last": row["hour"], "skip": row.get("skip")}, indent=2)
+    PROG.write_text(blob)
+    if ALIAS_PROG:
+        ALIAS_PROG.write_text(blob)
 
 
 def main() -> int:
     DATA.mkdir(parents=True, exist_ok=True)
+    PID.write_text(str(os.getpid()))
+    if ALIAS_PID:
+        ALIAS_PID.write_text(str(os.getpid()))
     done = load_done()
     todo = hours()
     print(f"{MONTH} {DAYS * 24} hours, already {len(done)} -> {OUT}", flush=True)

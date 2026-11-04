@@ -102,9 +102,39 @@ type HourRow = {
   maker60?: number | null;
   taker1ms?: number | null;
   taker60?: number | null;
+  merge1ms?: number | null;
+  merge75?: number | null;
+  merge60?: number | null;
+  nrSet1ms?: number | null;
+  nrSet60?: number | null;
+  nrSigN?: number | null;
+  nrSig60?: number | null;
+  convert60?: number | null;
+  convertSig60?: number | null;
+  impl60?: number | null;
+  implSig60?: number | null;
+  makerSig60?: number | null;
+  bytes?: number;
   bytes?: number;
   skip?: string | null;
 };
+
+const HOUR_EDGES: Array<{ key: keyof HourRow; label: string; line?: string; tone?: VizTone }> = [
+  { key: "maker1ms", label: "Maker 1ms", line: "Maker1ms", tone: "muted" },
+  { key: "maker60", label: "Maker 60s", line: "Maker60", tone: "ok" },
+  { key: "merge1ms", label: "Merge 1ms" },
+  { key: "merge60", label: "Merge 60s", line: "Merge60", tone: "warn" },
+  { key: "taker1ms", label: "Mint 1ms" },
+  { key: "taker60", label: "Mint 60s", line: "Taker60", tone: "danger" },
+  { key: "nrSet1ms", label: "买齐 1ms" },
+  { key: "nrSet60", label: "买齐 60s", line: "NegRisk60", tone: "ok" },
+  { key: "nrSig60", label: "买齐信号", line: "NrSig60", tone: "ok" },
+  { key: "convert60", label: "转换 60s", line: "Convert60", tone: "warn" },
+  { key: "convertSig60", label: "转换信号", line: "CvSig60", tone: "warn" },
+  { key: "impl60", label: "蕴含 60s", line: "Impl60", tone: "muted" },
+  { key: "implSig60", label: "蕴含信号", line: "ImplSig60", tone: "muted" },
+  { key: "makerSig60", label: "Maker 信号", line: "MakerSig60", tone: "ok" },
+];
 
 function failed(r: HourRow): boolean {
   return Boolean(r.skip) || !r.pairN;
@@ -147,27 +177,40 @@ export function vizFromHourLog(
       cells.push({ r: d - 1, c: h, state, value: hit?.maker60 ?? null, title: hour });
     }
   }
-  const maker1 = mean(done.map((r) => r.maker1ms).filter((x): x is number => x != null));
-  const maker60 = mean(done.map((r) => r.maker60).filter((x): x is number => x != null));
   const maker75 = mean(done.map((r) => r.maker75).filter((x): x is number => x != null));
-  const taker60 = mean(done.map((r) => r.taker60).filter((x): x is number => x != null));
   const total = lastArchive
     ? rowsUntil(ym, lastArchive)
     : days * 24;
+  const edgeKpis: VizKpi[] = HOUR_EDGES.filter(
+    (e) => e.label.endsWith("60s") || e.key === "maker1ms" || String(e.key).endsWith("Sig60"),
+  )
+    .map((e) => {
+      const v = mean(done.map((r) => r[e.key] as number | null | undefined).filter((x): x is number => x != null));
+      if (v == null && e.key !== "maker1ms" && e.key !== "maker60" && e.key !== "taker60") return null;
+      return {
+        label: e.label,
+        value: cents(v),
+        hint: e.key === "maker60" ? `75ms ${cents(maker75)}` : undefined,
+        tone: toneOf(v),
+      } satisfies VizKpi;
+    })
+    .filter((x): x is VizKpi => x != null);
+  const lineDefs = HOUR_EDGES.filter((e) => e.line);
+  const presentLines = lineDefs.filter((e) =>
+    done.some((r) => r[e.key] != null),
+  );
   return {
     id,
     title,
     kicker: `${ym} · 1ms L2`,
     family: "套利",
-    note: opts.note ?? "小时日志自动画图。不成交。",
+    note: opts.note ?? "小时日志自动画图。Maker / mint / merge 同 tape。不成交。",
     running: opts.running,
     progress: { done: done.length, total, label: "小时" },
     kpis: [
       { label: "已解码", value: `${done.length}/${total}`, hint: `失败 ${rows.length - done.length}` },
       { label: "配对", value: String(done.reduce((n, r) => n + (r.pairN || 0), 0)), hint: rows.at(-1)?.hour },
-      { label: "Maker 1ms", value: cents(maker1), tone: toneOf(maker1) },
-      { label: "Maker 60s", value: cents(maker60), hint: `75ms ${cents(maker75)}`, tone: toneOf(maker60) },
-      { label: "Taker 60s", value: cents(taker60), tone: toneOf(taker60) },
+      ...edgeKpis,
     ],
     grid: {
       title: `${ym} 小时格子`,
@@ -187,17 +230,15 @@ export function vizFromHourLog(
         title: "已跑小时 · ¢",
         unit: "¢",
         x: "时",
-        lines: [
-          { key: "Maker1ms", tone: "muted" },
-          { key: "Maker60", tone: "ok" },
-          { key: "Taker60", tone: "danger" },
-        ],
-        points: done.map((h) => ({
-          时: h.hour.slice(8),
-          Maker1ms: h.maker1ms != null ? Number((h.maker1ms * 100).toFixed(2)) : null,
-          Maker60: h.maker60 != null ? Number((h.maker60 * 100).toFixed(2)) : null,
-          Taker60: h.taker60 != null ? Number((h.taker60 * 100).toFixed(2)) : null,
-        })),
+        lines: presentLines.map((e) => ({ key: e.line as string, tone: e.tone })),
+        points: done.map((h) => {
+          const pt: Record<string, string | number | null> = { 时: h.hour.slice(8) };
+          for (const e of presentLines) {
+            const v = h[e.key];
+            pt[e.line as string] = typeof v === "number" ? Number((v * 100).toFixed(2)) : null;
+          }
+          return pt;
+        }),
       },
     ],
     table: {
@@ -205,16 +246,16 @@ export function vizFromHourLog(
       columns: [
         { key: "时", label: "小时" },
         { key: "对", label: "对" },
-        { key: "1ms", label: "1ms" },
-        { key: "60s", label: "60s", toneFrom: true },
-        { key: "Taker", label: "Taker 60s" },
+        { key: "Maker", label: "Maker 60s", toneFrom: true },
+        { key: "Merge", label: "Merge 60s" },
+        { key: "Mint", label: "Mint 60s" },
       ],
       rows: done.slice(-48).map((h) => ({
         时: h.hour.slice(8),
         对: h.pairN ?? 0,
-        "1ms": cents(h.maker1ms),
-        "60s": cents(h.maker60),
-        Taker: cents(h.taker60),
+        Maker: cents(h.maker60),
+        Merge: cents(h.merge60),
+        Mint: cents(h.taker60),
       })),
     },
   };

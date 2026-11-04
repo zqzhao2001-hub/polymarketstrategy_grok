@@ -279,6 +279,52 @@ export function negRiskSetNet(asks: number[], feeRate: number): number {
   return 1 - sum - fees;
 }
 
+/** Kalshi taker: 0.07·p·(1−p) per share. 100-contract ceil matches this at 50¢. */
+export const KALSHI_TAKER = 0.07;
+export const POLY_CRYPTO_TAKER = 0.07;
+export const XARB_MIN_NET = 0.005;
+export const NEWS_MIN_MOVE = 0.005;
+export const NEWS_SPIKE_MIN = 3;
+export const NEWS_SPIKE_RATIO = 2;
+
+/** Buy venue A YES (ask) and venue B NO (ask). Same-minute taker bound. */
+export function xarbNet(askYesA: number, askNoB: number, feeA: number, feeB: number): number {
+  return 1 - askYesA - askNoB - feePerShare(askYesA, feeA) - feePerShare(askNoB, feeB);
+}
+
+/** 15-min news bucket vs previous lookback. Median baseline, not the max. */
+export function isNewsSpike(
+  bucket: number,
+  prev: number[],
+  minCount = NEWS_SPIKE_MIN,
+  ratio = NEWS_SPIKE_RATIO,
+): boolean {
+  if (!Number.isFinite(bucket) || bucket < minCount) return false;
+  if (!prev.length) return bucket >= minCount;
+  const sorted = [...prev].filter((n) => Number.isFinite(n)).sort((a, b) => a - b);
+  if (!sorted.length) return bucket >= minCount;
+  const med = sorted[Math.floor(sorted.length / 2)] ?? 0;
+  return bucket >= ratio * Math.max(med, 0.5);
+}
+
+export function makerFillKey(tx: string, wallet: string): string {
+  return `${tx.toLowerCase()}:${wallet.toLowerCase()}`;
+}
+
+/** Rows in the full tape whose (tx, wallet) never appear as taker. */
+export function makerWallets<T extends { tx: string; wallet: string }>(
+  all: T[],
+  takers: T[],
+): T[] {
+  const takerKeys = new Set(takers.map((r) => makerFillKey(r.tx, r.wallet)));
+  return all.filter((r) => !takerKeys.has(makerFillKey(r.tx, r.wallet)));
+}
+
+/** Kickoff UTC seconds + minute/second in the match (period breaks ignored). */
+export function goalUnix(kickoffUnix: number, minute: number, second = 0): number {
+  return kickoffUnix + Math.max(0, minute) * 60 + Math.max(0, second);
+}
+
 /** Proportional de-vig: fair_i = implied_i / sum(implied). */
 export function removeVig(implied: number[]): number[] {
   const s = implied.reduce((a, b) => a + b, 0);

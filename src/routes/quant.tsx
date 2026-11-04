@@ -34,6 +34,8 @@ import type { ComplementReport } from "@/lib/quant/complement";
 import type { NowcastReport } from "@/lib/quant/weather-bt";
 import type { NegRiskReport } from "@/lib/quant/negrisk";
 import type { LadderReport } from "@/lib/quant/ladder-bt";
+import type { OracleReport } from "@/lib/quant/weather-oracle-bt";
+import { WX_PROTOCOLS, protocolStatusLabel } from "@/lib/quant/weather-climate";
 import { LAB_QUEUE, type LabStatus } from "@/lib/quant/lab-queue";
 import { BacktestOverview } from "@/components/bt-overview";
 import { VizShelf } from "@/components/viz-shelf";
@@ -78,7 +80,12 @@ function QuantPage() {
 
       <BacktestOverview board={bt} mode="hash" />
 
-      <VizShelf docs={viz.filter((d) => d.grid || d.progress || d.running)} />
+      <VizShelf
+        docs={[
+          ...viz.filter((d) => d.family === "天气"),
+          ...viz.filter((d) => d.family !== "天气" && (d.grid || d.progress || d.running)),
+        ]}
+      />
 
       <LabQueue
         longshot={bt.report}
@@ -86,6 +93,7 @@ function QuantPage() {
         nowcast={bt.nowcast}
         negrisk={bt.negrisk}
         ladder={bt.ladder}
+        oracle={bt.oracle}
         pmxt={bt.pmxt}
       />
 
@@ -93,6 +101,7 @@ function QuantPage() {
       <ComplementPanel initial={bt} />
       <WeatherPanel initial={bt} />
       <LadderPanel initial={bt} />
+      <OraclePanel initial={bt} />
       <NegRiskPanel initial={bt} />
       <PmxtPanel initial={bt} />
 
@@ -790,6 +799,7 @@ function LabQueue({
   nowcast,
   negrisk,
   ladder,
+  oracle,
   pmxt,
 }: {
   longshot: BacktestReport | null | undefined;
@@ -797,6 +807,7 @@ function LabQueue({
   nowcast: NowcastReport | null | undefined;
   negrisk: NegRiskReport | null | undefined;
   ladder: LadderReport | null | undefined;
+  oracle: OracleReport | null | undefined;
   pmxt: PmxtReport | null | undefined;
 }) {
   const live: Record<string, { status?: LabStatus; note: string }> = {};
@@ -839,6 +850,14 @@ function LabQueue({
         : ladder.reason.slice(0, 72),
     };
   }
+  if (oracle) {
+    live["weather-oracle"] = {
+      status: "tested",
+      note: oracle.tradable
+        ? `观察 ${cents(oracle.delayMean)} · ${oracle.tradeN} 笔`
+        : oracle.reason.slice(0, 72),
+    };
+  }
   if (pmxt && pmxt.pairN > 0) {
     live["maker-complement"] = {
       status: "tested",
@@ -854,8 +873,7 @@ function LabQueue({
       <div>
         <h2 className="text-lg font-semibold tracking-tight">实验室队列</h2>
         <p className="mt-1 max-w-2xl text-sm leading-relaxed text-muted">
-          Kolberg/PMXT 只给 Polymarket 小时 L2 买卖一。Kalshi、体育赔率、新闻时钟、天气成员工它都没有。
-          缺数据的行不是没接仓库，是仓库里本来就没有那种带。
+          Kolberg/PMXT 只给 Polymarket 小时 L2。Kalshi 1 分钟、GDELT 15 分钟、StatsBomb 分钟事件、成交延迟是另接的。体育去水历史仍缺。
         </p>
       </div>
       <div className="overflow-x-auto rounded-xl border border-border">
@@ -962,6 +980,125 @@ function LadderPanel({
                     <YAxis tick={{ fill: "#8b97a6", fontSize: 12 }} axisLine={false} tickLine={false} unit="¢" />
                     <Tooltip contentStyle={{ background: "#171d27", border: "1px solid #243040", fontSize: 12 }} />
                     <Bar dataKey="同分钟" fill="#5eead4" radius={3} />
+                    <Bar dataKey="延迟" fill="#fbbf24" radius={3} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </Card>
+          ) : null}
+          <Card>
+            <h3 className="text-sm font-medium">跳过</h3>
+            <p className="mt-2 text-sm text-muted">
+              {Object.entries(report.skipped)
+                .map(([k, n]) => `${k} ${n}`)
+                .join(" · ") || "无"}
+            </p>
+          </Card>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function OraclePanel({
+  initial,
+}: {
+  initial: { oracle?: OracleReport | null };
+}) {
+  const report = initial.oracle ?? null;
+  const monthRows = (report?.months ?? []).map((m) => ({
+    月: m.month.slice(5),
+    同分钟: Number((m.sameMean * 100).toFixed(1)),
+    延迟: Number((m.delayMean * 100).toFixed(1)),
+  }));
+  const cityRows = (report?.cities ?? []).map((c) => ({
+    城: c.city,
+    RMSE: Number(c.rmse.toFixed(1)),
+    延迟: Number((c.delayMean * 100).toFixed(1)),
+  }));
+
+  return (
+    <section id="oracle" className="min-w-0 space-y-4">
+      <div>
+        <h2 className="text-lg font-semibold tracking-tight">天气预报偏差 · 预言机 vs 盘口</h2>
+        <p className="mt-1 max-w-2xl text-sm leading-relaxed text-muted">
+          预言机是结算站昨天的最高温，以及 Open-Meteo 的日最高预报（网格均值，不是成员工）。
+          两台都有时必须同侧，q 取更靠近 0.5 的那个，再和 08:00 的 1 分钟中间价比。只做占优侧。
+          观测已经锁死的档归 nowcast。可测雨用湿日频率，英寸总量不编。不成交。
+        </p>
+      </div>
+      <Card>
+        <h3 className="text-sm font-medium">气候协议</h3>
+        <p className="mt-1 text-xs text-subtle">加轴或换预言机改这一表，可视化会跟上。</p>
+        <div className="mt-3 overflow-x-auto">
+          <table className="w-full min-w-[520px] text-left text-xs">
+            <thead className="text-subtle">
+              <tr>
+                <th className="px-2 py-2 font-medium">协议</th>
+                <th className="px-2 py-2 font-medium">轴</th>
+                <th className="px-2 py-2 font-medium">预言机</th>
+                <th className="px-2 py-2 font-medium">状态</th>
+              </tr>
+            </thead>
+            <tbody>
+              {WX_PROTOCOLS.map((p) => (
+                <tr key={p.id} className="border-t border-border">
+                  <td className="px-2 py-2 text-fg">{p.title}</td>
+                  <td className="px-2 py-2 text-muted">{p.axis === "temp" ? "温度" : "降雨"}</td>
+                  <td className="px-2 py-2 text-muted">{p.oracleLabel}</td>
+                  <td className="px-2 py-2 text-subtle">{protocolStatusLabel(p.status)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </Card>
+      {!report ? (
+        <Card>
+          <p className="text-sm text-muted">还没有预报偏差结果。先补昨日最高温，再开回测页会自动算。</p>
+        </Card>
+      ) : (
+        <div className="min-w-0 space-y-4">
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+            <Kpi label="天气 / 有预报" value={`${report.seriesN}`} hint={`昨日 ${report.persistN} · GFS ${report.gfsN ?? 0}`} />
+            <Kpi label="同分钟等权" value={cents(report.sameMean)} hint={`YES ${report.yesN} · NO ${report.noN}`} />
+            <Kpi label="60 秒后" value={cents(report.delayMean)} hint={`存活 ${(report.surviveRate * 100).toFixed(0)}%`} />
+            <Kpi label="回测" value={`${report.tradeN} 笔`} hint={report.tradable ? "可观察" : "样本不足"} />
+          </div>
+          <Card className="border-warn/40">
+            <p className="text-sm leading-relaxed text-fg">{report.reason}</p>
+            <p className="mt-2 text-xs text-subtle">
+              RMSE 缺样本用 {report.protocol.defaultRmseF}°F · 08:00 开 · 3¢ · 扫过 {report.protocol.swept}
+            </p>
+          </Card>
+          {monthRows.length ? (
+            <Card>
+              <h3 className="text-sm font-medium">按月 · 同分钟 vs 60 秒</h3>
+              <div className="mt-3 h-48">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={monthRows} barGap={2} barSize={12}>
+                    <CartesianGrid stroke="#243040" vertical={false} />
+                    <XAxis dataKey="月" tick={{ fill: "#8b97a6", fontSize: 12 }} axisLine={false} tickLine={false} />
+                    <YAxis tick={{ fill: "#8b97a6", fontSize: 12 }} axisLine={false} tickLine={false} unit="¢" />
+                    <Tooltip contentStyle={{ background: "#171d27", border: "1px solid #243040", fontSize: 12 }} />
+                    <Bar dataKey="同分钟" fill="#5eead4" radius={3} />
+                    <Bar dataKey="延迟" fill="#fbbf24" radius={3} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </Card>
+          ) : null}
+          {cityRows.length ? (
+            <Card>
+              <h3 className="text-sm font-medium">按城市 RMSE</h3>
+              <div className="mt-3 h-40">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={cityRows} barGap={2} barSize={14}>
+                    <CartesianGrid stroke="#243040" vertical={false} />
+                    <XAxis dataKey="城" tick={{ fill: "#8b97a6", fontSize: 12 }} axisLine={false} tickLine={false} />
+                    <YAxis tick={{ fill: "#8b97a6", fontSize: 12 }} axisLine={false} tickLine={false} />
+                    <Tooltip contentStyle={{ background: "#171d27", border: "1px solid #243040", fontSize: 12 }} />
+                    <Bar dataKey="RMSE" fill="#5eead4" radius={3} />
                     <Bar dataKey="延迟" fill="#fbbf24" radius={3} />
                   </BarChart>
                 </ResponsiveContainer>

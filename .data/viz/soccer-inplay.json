@@ -1,0 +1,122 @@
+{
+  "id": "soccer-inplay",
+  "title": "盘中进球 60 秒",
+  "kicker": "StatsBomb × Polymarket",
+  "family": "体育",
+  "note": "只覆盖 StatsBomb 公开库和 Polymarket 都有、日期也对上的场。17 笔全是女子欧洲杯淘汰赛进球后 60s 买进球方。欧锦赛/美洲杯对上场但中间价对不上。不是去水。不成交。",
+  "kpis": [
+    {
+      "label": "重叠场",
+      "value": "15"
+    },
+    {
+      "label": "进球单",
+      "value": "17",
+      "hint": "跳过 152"
+    },
+    {
+      "label": "等权",
+      "value": "+10.6¢",
+      "tone": "ok"
+    },
+    {
+      "label": "竞赛",
+      "value": "3"
+    }
+  ],
+  "table": {
+    "title": "口径",
+    "columns": [
+      {
+        "key": "项",
+        "label": "项"
+      },
+      {
+        "key": "值",
+        "label": "值"
+      },
+      {
+        "key": "结论",
+        "label": "结论",
+        "toneFrom": true
+      }
+    ],
+    "rows": [
+      {
+        "项": "重叠",
+        "值": "15",
+        "结论": "UEFA Women's Euro 7, Euro 2024 2, Copa America 2024 6"
+      },
+      {
+        "项": "笔",
+        "值": "17",
+        "结论": "+10.6¢"
+      },
+      {
+        "项": "跳过",
+        "值": "152",
+        "结论": "{\"nomarket\": 36, \"nomove\": 23, \"nobinary\": 63, \"noteam\": 6, \"nomid\": 23, \"locked\": 1}"
+      },
+      {
+        "项": "2025-07-27 england vs spain",
+        "值": "6 球",
+        "结论": "uefa-womens-euro-england-vs-spain-to-lif"
+      },
+      {
+        "项": "2025-07-23 germany vs spain",
+        "值": "1 球",
+        "结论": "uefa-womens-euro-germany-vs-spain-to-adv"
+      },
+      {
+        "项": "2025-07-22 england vs italy",
+        "值": "3 球",
+        "结论": "uefa-womens-euro-england-vs-italy-to-adv"
+      },
+      {
+        "项": "2025-07-19 france vs germany",
+        "值": "13 球",
+        "结论": "uefa-womens-soccer-france-vs-germany-to-"
+      },
+      {
+        "项": "2025-07-18 spain vs switzerland",
+        "值": "2 球",
+        "结论": "uefa-womens-soccer-spain-vs-switzerland-"
+      },
+      {
+        "项": "2025-07-17 sweden vs england",
+        "值": "9 球",
+        "结论": "uefa-womens-soccer-sweden-vs-england-to-"
+      },
+      {
+        "项": "2025-07-16 norway vs italy",
+        "值": "3 球",
+        "结论": "uefa-womens-soccer-norway-vs-italy-to-ad"
+      },
+      {
+        "项": "2024-07-14 spain vs england",
+        "值": "3 球",
+        "结论": "euro-finals-spain-vs-england"
+      },
+      {
+        "项": "2024-06-14 germany vs scotland",
+        "值": "6 球",
+        "结论": "euro-2024-germany-vs-scotland"
+      },
+      {
+        "项": "2024-07-06 colombia vs panama",
+        "值": "5 球",
+        "结论": "copa-america-colombia-vs-panama-who-will"
+      },
+      {
+        "项": "2024-07-15 argentina vs colombia",
+        "值": "1 球",
+        "结论": "copa-america-finals-argentina-vs-colombi"
+      },
+      {
+        "项": "2024-07-11 uruguay vs colombia",
+        "值": "1 球",
+        "结论": "copa-america-uruguay-vs-colombia"
+      }
+    ]
+  }
+}

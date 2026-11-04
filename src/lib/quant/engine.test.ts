@@ -11,6 +11,12 @@ import {
   planComplementTaker,
   takerCostPerShare,
   walkAsks,
+  xarbNet,
+  XARB_MIN_NET,
+  isNewsSpike,
+  makerWallets,
+  goalUnix,
+  NEWS_MIN_MOVE,
 } from "./engine.ts";
 
 describe("fees and kelly", () => {
@@ -32,6 +38,36 @@ describe("fees and kelly", () => {
     const net = complementNet(0.48, 0.48, 0.07);
     const fees = 2 * 0.07 * 0.48 * 0.52;
     assert.equal(Number(net.toFixed(8)), Number((0.04 - fees).toFixed(8)));
+  });
+
+  it("cross-venue net is 1 minus both asks minus both fees", () => {
+    const net = xarbNet(0.48, 0.48, 0.07, 0.07);
+    assert.equal(Number(net.toFixed(8)), Number(complementNet(0.48, 0.48, 0.07).toFixed(8)));
+    assert.equal(XARB_MIN_NET, 0.005);
+  });
+});
+
+describe("news spike and maker partition", () => {
+  it("spike needs count and 2x median of lookback", () => {
+    assert.equal(isNewsSpike(2, [1, 1, 1, 1]), false);
+    assert.equal(isNewsSpike(3, [1, 1, 1, 1, 1, 1, 1, 1]), true);
+    assert.equal(isNewsSpike(4, [8, 8, 8, 8, 8, 8, 8, 8]), false);
+    assert.equal(NEWS_MIN_MOVE, 0.005);
+  });
+
+  it("maker rows are the wallets that never appear as taker on that tx", () => {
+    const all = [
+      { tx: "0xA", wallet: "0xTaker" },
+      { tx: "0xA", wallet: "0xMaker" },
+    ];
+    const takers = [{ tx: "0xA", wallet: "0xTaker" }];
+    const makers = makerWallets(all, takers);
+    assert.equal(makers.length, 1);
+    assert.equal(makers[0].wallet, "0xMaker");
+  });
+
+  it("goal unix is kickoff plus minute and second", () => {
+    assert.equal(goalUnix(1_000_000, 30, 15), 1_000_000 + 30 * 60 + 15);
   });
 });
 
